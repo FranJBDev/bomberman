@@ -202,17 +202,20 @@ function isBlockedAt(px, py, p) {
     const bomb = bombs.find(b => b.gx === gx && b.gy === gy);
     if (bomb) {
       if (bomb.owner === p && bomb.ghost) {
-        // Fantasma: el dueño puede moverse libremente mientras su CENTRO
-        // siga dentro de la casilla de la bomba. En cuanto el centro cruza
-        // el borde, la bomba se vuelve sólida y ya no puede reentrar.
-        const cxT = gx*TILE + TILE/2, cyT = gy*TILE + TILE/2;
-        if (Math.abs(p.x - cxT) <= TILE/2 && Math.abs(p.y - cyT) <= TILE/2) continue;
-        bomb.ghost = false;
+        // Fantasma: el dueño atraviesa su bomba mientras cualquiera de las
+        // esquinas (o el cuerpo) siga pisando esa casilla. Cuando el cuerpo
+        // abandona la casilla por completo, se solidifica (ver update()).
+        if (bodyOverlapsTile(p, gx, gy)) continue;
       }
       return true;
     }
   }
   return false;
+}
+
+function bodyOverlapsTile(p, gx, gy) {
+  return p.x + p.r > gx*TILE && p.x - p.r < (gx+1)*TILE &&
+         p.y + p.r > gy*TILE && p.y - p.r < (gy+1)*TILE;
 }
 
 function movePlayer(p, dx, dy, dt) {
@@ -519,6 +522,12 @@ function update(dt) {
 
   // escudo de spawn
   for (const p of players) if (p.spawnShield > 0) p.spawnShield -= dt;
+
+  // La bomba deja de ser fantasma para su dueño en cuanto su cuerpo
+  // abandona por completo la casilla (entonces ya no podrá reentrar).
+  for (const b of bombs) {
+    if (b.ghost && !bodyOverlapsTile(b.owner, b.gx, b.gy)) b.ghost = false;
+  }
 
   // bombas
   for (const b of bombs) {
