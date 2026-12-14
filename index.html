@@ -62,6 +62,7 @@
     <button id="startBtn">¡A jugar!</button>
     <button id="modeBtn" class="secondary">Modo: Tú vs IA</button>
     <button id="restartBtn" class="secondary">Reiniciar partida</button>
+    <button id="soundBtn" class="secondary" title="Sonido sí/no">🔊</button>
   </div>
 
   <div class="pad" id="touchPad">
@@ -73,8 +74,8 @@
   </div>
 
   <p class="help">
-    <b>Jugador 1 (azul):</b> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> moverse · <kbd>Espacio</kbd> bomba<br>
-    <b>Jugador 2 (rojo, en modo 2P):</b> flechas · <kbd>Enter</kbd> / <kbd>0</kbd> del teclado numérico bomba<br>
+    <b>Jugador 1 (azul, tú):</b> flechas <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> moverse · <kbd>Espacio</kbd> bomba<br>
+    <b>Jugador 2 (rojo, en modo 2P):</b> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> moverse · <kbd>F</kbd> bomba<br>
     💥 Rompe los bloques marrones para encontrar power-ups: <b>F</b> = más fuego, <b>B</b> = más bombas, <b>V</b> = más velocidad.
     Las bombas explotan en cadena si otra explosión las toca. ¡Buena suerte!
   </p>
@@ -104,6 +105,59 @@ addEventListener('keydown', e => {
   keys[e.key] = true; // flechas / Enter mantienen su forma
 });
 addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; keys[e.key] = false; });
+
+// ============ Sonido (WebAudio, sin archivos) ============
+// Los navegadores exigen un gesto del usuario antes de sonar: el
+// AudioContext se crea/reanuda en el primer clic/tecla.
+let audioCtx = null, soundOn = true;
+function ensureAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) { /* sin audio: el juego sigue */ }
+}
+function tone(freq, t0, dur, type, vol, slideTo) {
+  if (!soundOn || !audioCtx) return;
+  const t = audioCtx.currentTime + t0;
+  const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+  osc.type = type; osc.frequency.setValueAtTime(freq, t);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(g); g.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t + dur + 0.02);
+}
+function noiseBurst(t0, dur, vol, freq) {
+  if (!soundOn || !audioCtx) return;
+  const t = audioCtx.currentTime + t0;
+  const len = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const filt = audioCtx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = freq;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filt); filt.connect(g); g.connect(audioCtx.destination);
+  src.start(t);
+}
+const SFX = {
+  place()  { tone(180, 0, 0.12, 'square', 0.12, 90); },
+  boom()   { noiseBurst(0, 0.45, 0.5, 900); tone(90, 0, 0.35, 'sine', 0.4, 40); },
+  power()  { tone(520, 0, 0.09, 'square', 0.14); tone(780, 0.08, 0.09, 'square', 0.14); tone(1040, 0.16, 0.14, 'square', 0.14); },
+  pickup() { tone(660, 0, 0.08, 'triangle', 0.18); tone(990, 0.07, 0.12, 'triangle', 0.18); },
+  die()    { tone(400, 0, 0.5, 'sawtooth', 0.18, 60); noiseBurst(0, 0.3, 0.25, 1200); },
+  win()    { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.13, 0.18, 'square', 0.16)); },
+  lose()   { [392, 330, 262, 196].forEach((f, i) => tone(f, i * 0.15, 0.2, 'triangle', 0.18)); },
+};
+addEventListener('pointerdown', ensureAudio);
+addEventListener('keydown', ensureAudio);
+document.getElementById('soundBtn').addEventListener('click', e => {
+  soundOn = !soundOn;
+  e.target.textContent = soundOn ? '🔊' : '🔇';
+  if (soundOn) { ensureAudio(); SFX.pickup(); }
+});
 
 // ============ Jugadores ============
 function makePlayer(startGX, startGY, color, dark, isAI) {
@@ -148,9 +202,11 @@ function placeBomb(p) {
   bombs.push({ gx, gy, x: gx*TILE + TILE/2, y: gy*TILE + TILE/2,
                fuse: 2.2, fire: p.fire, owner: p, ghost: true });
   p.activeBombs++;
+  SFX.place();
 }
 
 function explodeBomb(b, time) {
+  SFX.boom();
   const cells = [{ gx: b.gx, gy: b.gy }];
   const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
   for (const [dx, dy] of dirs) {
@@ -195,6 +251,7 @@ function destroyBlock(gx, gy) {
   const kinds = ['F', 'B', 'V'];
   const kind = kinds[Math.floor(Math.random() * kinds.length)];
   powerups.push({ gx, gy, kind, t: 0 });
+  SFX.power(); // ¡ha salido un power-up!
 }
 
 // ============ Movimiento y colisiones ============
@@ -634,20 +691,23 @@ function neighborCoords(p, d) {
 }
 
 // ============ Entrada jugador ============
+// NOTA: esta función quedó sin usar cuando la entrada se movió a
+// update(). Se conserva actualizada a los controles vigentes por si
+// se reutiliza: P1 flechas+Espacio, P2 WASD+F.
 function humanInput(p1, p2, dt) {
   let dx = 0, dy = 0;
-  if (keys['a']) dx -= 1; if (keys['d']) dx += 1;
-  if (keys['w']) dy -= 1; if (keys['s']) dy += 1;
+  if (keys['ArrowLeft']) dx -= 1; if (keys['ArrowRight']) dx += 1;
+  if (keys['ArrowUp']) dy -= 1; if (keys['ArrowDown']) dy += 1;
   if (dx && dy) { /* prioridad a la última tecla no detectable: se mueve en diagonal suave */ }
   movePlayer(p1, dx, dy, dt);
   if (keys[' ']) placeBomb(p1);
 
   if (mode2P && p2) {
     let dx2 = 0, dy2 = 0;
-    if (keys['ArrowLeft']) dx2 -= 1; if (keys['ArrowRight']) dx2 += 1;
-    if (keys['ArrowUp']) dy2 -= 1; if (keys['ArrowDown']) dy2 += 1;
+    if (keys['a']) dx2 -= 1; if (keys['d']) dx2 += 1;
+    if (keys['w']) dy2 -= 1; if (keys['s']) dy2 += 1;
     movePlayer(p2, dx2, dy2, dt);
-    if (keys['Enter'] || keys['0']) placeBomb(p2);
+    if (keys['f']) placeBomb(p2);
   }
 }
 
@@ -673,6 +733,7 @@ function collectPowerups(p) {
   for (const pu of powerups) {
     if (pu.gx === p.gx && pu.gy === p.gy) {
       pu.dead = true;
+      SFX.pickup();
       if (pu.kind === 'F') p.fire = Math.min(6, p.fire + 1);
       if (pu.kind === 'B') p.maxBombs = Math.min(5, p.maxBombs + 1);
       if (pu.kind === 'V') p.speed = Math.min(4.6, p.speed + 0.35);
@@ -718,6 +779,7 @@ function endRound(winnerIdx, reason) {
       state = 'matchEnd';
       const names = mode2P ? ['¡Jugador 1 gana la partida! 🏆', '¡Jugador 2 gana la partida! 🏆']
                            : ['🏆 ¡GANAS LA PARTIDA! La IA ha sido derrotada.', '💥 La IA gana la partida. ¡Revancha!'];
+      if (mode2P || winnerIdx === 0) SFX.win(); else SFX.lose();
       setMsg(names[winnerIdx] + ' Pulsa «Reiniciar partida» para jugar otra vez.', 9999);
       document.getElementById('startBtn').textContent = '¡A jugar!';
     } else {
@@ -734,6 +796,7 @@ function killPlayer(idx, cause) {
   const p = players[idx];
   if (!p.alive) return;
   p.alive = false;
+  SFX.die();
   for (let i = 0; i < 26; i++)
     particles.push({ x: p.x, y: p.y, vx: (Math.random()-0.5)*300, vy: (Math.random()-0.5)*300,
       t: 0.7, life: 0.7, color: p.color, r: 3 + Math.random()*4 });
@@ -750,20 +813,22 @@ function update(dt) {
   const [p1, p2] = players;
 
   // entrada humana (+ táctil)
+  // Jugador 1 (tú): FLECHAS del cursor + Espacio para la bomba.
+  // Jugador 2 (solo modo 2P): WASD + F. (Antes era al revés.)
   let dx = 0, dy = 0;
-  if (keys['a'] || touchDir.left) dx -= 1;
-  if (keys['d'] || touchDir.right) dx += 1;
-  if (keys['w'] || touchDir.up) dy -= 1;
-  if (keys['s'] || touchDir.down) dy += 1;
+  if (keys['ArrowLeft'] || touchDir.left) dx -= 1;
+  if (keys['ArrowRight'] || touchDir.right) dx += 1;
+  if (keys['ArrowUp'] || touchDir.up) dy -= 1;
+  if (keys['ArrowDown'] || touchDir.down) dy += 1;
   movePlayer(p1, dx, dy, dt);
   if (keys[' '] || touchBombHeld) placeBomb(p1);
 
   if (mode2P) {
     let dx2 = 0, dy2 = 0;
-    if (keys['ArrowLeft']) dx2 -= 1; if (keys['ArrowRight']) dx2 += 1;
-    if (keys['ArrowUp']) dy2 -= 1; if (keys['ArrowDown']) dy2 += 1;
+    if (keys['a']) dx2 -= 1; if (keys['d']) dx2 += 1;
+    if (keys['w']) dy2 -= 1; if (keys['s']) dy2 += 1;
     movePlayer(p2, dx2, dy2, dt);
-    if (keys['Enter'] || keys['0']) placeBomb(p2);
+    if (keys['f']) placeBomb(p2);
   } else {
     updateAI(p2, p1, dt);
   }
@@ -951,7 +1016,7 @@ function draw() {
     ctx.font = 'bold 40px sans-serif';
     ctx.fillText('💣 BOMBERMAN', W/2, H/2 - 30);
     ctx.font = '19px sans-serif'; ctx.fillStyle = '#cfc6ea';
-    ctx.fillText(mode2P ? 'Jugador 1 (WASD + Espacio) vs Jugador 2 (flechas + Enter)' : 'Tú (WASD / flechas y Espacio) contra la IA', W/2, H/2 + 8);
+    ctx.fillText(mode2P ? 'Jugador 1: flechas + Espacio · Jugador 2: WASD + F' : 'Tú: flechas del cursor + Espacio contra la IA', W/2, H/2 + 8);
     ctx.fillText('Pulsa «¡A jugar!» para empezar', W/2, H/2 + 44);
   }
 }

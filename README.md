@@ -10,10 +10,12 @@ Abre `index.html` en cualquier navegador moderno (o sírvelo con cualquier servi
 
 | | Jugador 1 (azul 🔵) | Jugador 2 (rojo 🔴) |
 |---|---|---|
-| Moverse | `W` `A` `S` `D` | Flechas `↑↓←→` |
-| Poner bomba | `Espacio` | `Enter` (o `0` del teclado numérico) |
+| Moverse | Flechas `↑↓←→` | `W` `A` `S` `D` |
+| Poner bomba | `Espacio` | `F` |
 
 En móvil/táctil hay botones en pantalla para el Jugador 1.
+
+🔊 Sonidos generados por código (WebAudio, sin archivos): colocar bomba, explosión, power-up al aparecer/al recogerlo, muerte y victoria. Botón 🔊/🔇 para silenciar.
 
 ## Reglas
 
