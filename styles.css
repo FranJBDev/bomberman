@@ -1,0 +1,38 @@
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: linear-gradient(180deg, #141021 0%, #1d1430 100%);
+    color: #f2ede4; font-family: "Segoe UI", system-ui, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 18px 12px 28px;
+  }
+  h1 { font-size: 28px; letter-spacing: 1px; margin-bottom: 4px; }
+  h1 .fire { color: #ffb340; }
+  .sub { color: #b8add6; font-size: 14px; margin-bottom: 12px; text-align: center; }
+  #hud {
+    display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center;
+    margin-bottom: 12px; font-size: 15px;
+  }
+  .chip { background: #2a1f45; border: 1px solid #4a3673; border-radius: 999px; padding: 6px 14px; }
+  .chip b.blue { color: #5eb1ff; } .chip b.red { color: #ff6b5e; }
+  #msg { min-height: 24px; font-size: 17px; font-weight: 600; color: #ffd166; margin-bottom: 8px; text-align: center; }
+  canvas {
+    background: #241a3d; border: 3px solid #4a3673; border-radius: 8px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.5); max-width: 96vw; height: auto;
+    image-rendering: pixelated;
+  }
+  .controls {
+    margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center;
+  }
+  button {
+    background: #ffb340; color: #241a05; border: none; border-radius: 8px;
+    font-size: 15px; font-weight: 700; padding: 10px 18px; cursor: pointer;
+  }
+  button.secondary { background: #2a1f45; color: #f2ede4; border: 1px solid #4a3673; }
+  button:hover { filter: brightness(1.1); }
+  .help { margin-top: 14px; max-width: 640px; font-size: 13.5px; line-height: 1.6; color: #cfc6ea; text-align: center; }
+  .help kbd { background: #2a1f45; border: 1px solid #4a3673; border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; font-family: inherit; }
+  .pad { display: none; margin-top: 14px; gap: 8px; align-items: center; }
+  @media (pointer: coarse) { .pad { display: flex; } }
+  .pad button { width: 58px; height: 58px; font-size: 20px; background: #2a1f45; color: #f2ede4; border: 1px solid #4a3673; }
+  .pad .bombbtn { background: #e4572e; color: #fff; width: auto; padding: 0 18px; }
