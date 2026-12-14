@@ -20,6 +20,8 @@
     margin-bottom: 12px; font-size: 15px;
   }
   .chip { background: #2a1f45; border: 1px solid #4a3673; border-radius: 999px; padding: 6px 14px; }
+  #aiLevel { background: transparent; border: none; color: #ffd166; font: inherit; font-weight: 700; cursor: pointer; }
+  #aiLevel option { background: #2a1f45; color: #f2ede4; }
   .chip b.blue { color: #5eb1ff; } .chip b.red { color: #ff6b5e; }
   #msg { min-height: 24px; font-size: 17px; font-weight: 600; color: #ffd166; margin-bottom: 8px; text-align: center; }
   canvas {
@@ -53,6 +55,13 @@
     <span class="chip">Ronda <b id="roundNum">1</b></span>
     <span class="chip">🔴 IA: <b class="red" id="score2">0</b></span>
     <span class="chip">⏱ <b id="timer">180</b>s</span>
+    <span class="chip">🤖 IA:
+      <select id="aiLevel" title="Dificultad de la IA">
+        <option value="facil">Fácil</option>
+        <option value="normal" selected>Normal</option>
+        <option value="dificil">Difícil</option>
+      </select>
+    </span>
   </div>
   <div id="msg">Pulsa <b>¡A jugar!</b> para empezar. ¡No te quedes en la explosión!</div>
 
@@ -89,6 +98,8 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
 const EMPTY = 0, WALL = 1, BLOCK = 2;
+const FUSE_TIME = 2.2;        // segundos de mecha de una bomba
+const BLAST_LIFE = 0.55;      // segundos que dura el fuego de una explosión
 
 // ============ Estado ============
 let tiles, bombs, explosions, powerups, players, particles;
@@ -161,13 +172,15 @@ document.getElementById('soundBtn').addEventListener('click', e => {
 
 // ============ Jugadores ============
 function makePlayer(startGX, startGY, color, dark, isAI) {
+  const x = startGX * TILE + TILE/2, y = startGY * TILE + TILE/2;
   return {
-    gx: startGX, gy: startGY,
-    x: startGX * TILE + TILE/2, y: startGY * TILE + TILE/2,
+    gx: startGX, gy: startGY, x, y,
     r: 15, speed: isAI ? 3.3 : 3.0, fire: 2, maxBombs: 1, activeBombs: 0,
     color, dark, isAI, alive: true, spawnShield: 1.2,
-    prevX: startGX * TILE + TILE/2, prevY: startGY * TILE + TILE/2,
-    ai: { dir: null, danger: false, target: null, repath: 0, stuckT: 0, lx: 0, ly: 0, lastPos: 0, lastX: null, lastY: null, stuckFrames: 0 },
+    prevX: x, prevY: y,
+    // Estado de la IA: dirección actual, dirección de huida, temporizador de
+    // decisión y detector de atascos. La planificación vive en updateAI().
+    ai: { dir: null, fleeDir: null, route: null, think: 0, mode: 'hunt', stuckT: 0.5, chkX: x, chkY: y },
     animT: Math.random() * 10
   };
 }
@@ -196,13 +209,14 @@ function buildMap() {
 
 // ============ Bombas y explosiones ============
 function placeBomb(p) {
-  if (!p.alive || p.activeBombs >= p.maxBombs) return;
+  if (!p.alive || p.activeBombs >= p.maxBombs) return false;
   const gx = Math.floor(p.x / TILE), gy = Math.floor(p.y / TILE);
-  if (bombs.some(b => b.gx === gx && b.gy === gy)) return;
+  if (bombs.some(b => b.gx === gx && b.gy === gy)) return false;
   bombs.push({ gx, gy, x: gx*TILE + TILE/2, y: gy*TILE + TILE/2,
-               fuse: 2.2, fire: p.fire, owner: p, ghost: true });
+               fuse: FUSE_TIME, fire: p.fire, owner: p, ghost: true });
   p.activeBombs++;
   SFX.place();
+  return true;
 }
 
 function explodeBomb(b, time) {
@@ -220,7 +234,7 @@ function explodeBomb(b, time) {
     }
   }
   for (const c of cells) {
-    explosions.push({ gx: c.gx, gy: c.gy, t: 0.55, max: 0.55 });
+    explosions.push({ gx: c.gx, gy: c.gy, t: BLAST_LIFE, max: BLAST_LIFE });
     // reacción en cadena
     const chain = bombs.find(o => o !== b && o.gx === c.gx && o.gy === c.gy && o.fuse > 0.05);
     if (chain) chain.fuse = Math.min(chain.fuse, 0.08);
@@ -273,6 +287,17 @@ function isBlockedAt(px, py, p) {
         // que el cuerpo haya abandonado la casilla.
         if (bodyOverlapsTile(p, gx, gy)) continue;
       }
+      // Si el CENTRO del jugador ya está fuera de la casilla de la bomba y
+      // el movimiento lo aleja de ella, dejar pasar: solo es la esquina
+      // trasera la que aún roza la bomba. Sin esto, una bomba rival que
+      // aparece junto al cuerpo deja al jugador pegado al borde para
+      // siempre (cada intento de salir seguía tocando la casilla).
+      const bcx = gx * TILE + TILE / 2, bcy = gy * TILE + TILE / 2;
+      // Si el centro ya está DENTRO de la casilla de la bomba, cualquier
+      // movimiento vale para salir de ella (te la han puesto debajo); si no,
+      // solo se permite alejarse. Nunca se permite entrar en una bomba.
+      if ((p.gx === gx && p.gy === gy) ||
+          (px - bcx) ** 2 + (py - bcy) ** 2 > (p.x - bcx) ** 2 + (p.y - bcy) ** 2) continue;
       return true;
     }
   }
@@ -309,10 +334,10 @@ function movePlayer(p, dx, dy, dt) {
   const horiz = dx !== 0;
   const firstOk = horiz ? !isBlockedAt(p.x + mx, p.y, p) : !isBlockedAt(p.x, p.y + my, p);
   if (horiz) {
-    if (firstOk) p.x += mx; else if (my !== 0 && !isBlockedAt(p.x, p.y + my, p)) p.y += my;
+    if (firstOk) p.x += mx;
     if (my !== 0 && !isBlockedAt(p.x, p.y + my, p)) p.y += my;
   } else {
-    if (firstOk) p.y += my; else if (mx !== 0 && !isBlockedAt(p.x + mx, p.y, p)) p.x += mx;
+    if (firstOk) p.y += my;
     if (mx !== 0 && !isBlockedAt(p.x + mx, p.y, p)) p.x += mx;
   }
   p.x = Math.max(p.r, Math.min(W - p.r, p.x));
@@ -330,359 +355,476 @@ function inExplosion(px, py) {
 }
 
 // ============ IA ============
-function dangerMap() {
-  // casillas peligrosas: explosiones activas + bombas a punto de explotar (alcance estimado)
-  const danger = new Set();
-  const add = (x, y) => danger.add(x + ',' + y);
-  for (const e of explosions) add(e.gx, e.gy);
-  for (const b of bombs) {
-    // Toda bomba es peligro desde que se pone: con mecha de 2,2 s la IA
-    // necesita verla desde el primer instante para huir a tiempo.
-    if (b.fuse > 2.3) continue;
-    add(b.gx, b.gy);
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      for (let i = 1; i <= b.fire; i++) {
-        const nx = b.gx + dx*i, ny = b.gy + dy*i;
-        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
-        const t = tiles[ny][nx];
-        if (t === WALL) break;
-        add(nx, ny);
-        if (t === BLOCK) break;
-      }
-    }
-  }
-  return danger;
-}
+// La IA planifica en TIEMPO, no en "peligro sí/no". Cada bomba aporta un
+// intervalo letal [mecha, mecha + BLAST_LIFE] a las casillas de su radio, y
+// el planificador busca rutas que lleguen ANTES de que arda o DESPUÉS de que
+// se apague. Así puede cruzar un radio justo a tiempo, esperar a que el fuego
+// termine y calcular escapes reales antes de plantar.
+// Además puntúa cada posible bomba: ¿alcanza al rival?, ¿lo deja sin salida?,
+// ¿rompe bloques?, ¿me deja una salida segura?
+const CHAIN_DELAY = 0.08;   // retardo de la reacción en cadena (explodeBomb)
+const AI_STEP = 0.1;        // resolución temporal del planificador (s)
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-function passable(gx, gy, self) {
+const AI_LEVELS = {
+  facil:   { think: 0.55, margin: 0.20, horizon: 2.8, range: 6,  safeWindow: 0.9, fleeWindow: 1.7, mistake: 0.22, predict: false, bombScore: 30 },
+  normal:  { think: 0.30, margin: 0.10, horizon: 3.8, range: 8,  safeWindow: 1.1, fleeWindow: 1.4, mistake: 0.07, predict: true,  bombScore: 20 },
+  dificil: { think: 0.16, margin: 0.08, horizon: 4.6, range: 10, safeWindow: 1.2, fleeWindow: 1.2, mistake: 0,    predict: true,  bombScore: 16 },
+};
+let aiLevel = 'normal';
+const aiCfg = () => AI_LEVELS[aiLevel] || AI_LEVELS.normal;
+
+// Casilla transitable: vacía y sin bomba (los power-ups no bloquean). La
+// bomba fantasma del propio jugador SÍ es pisable: es la que acaba de poner
+// y de la que puede salir en cualquier dirección.
+function passable(gx, gy, who) {
   if (gx < 0 || gy < 0 || gx >= COLS || gy >= ROWS) return false;
-  // Solo casillas vacías: antes los bloques marrones contaban como
-  // transitables en el BFS y la IA intentaba atravesarlos, se atascaba
-  // y moría en su propia esquina.
   if (tiles[gy][gx] !== EMPTY) return false;
-  if (bombs.some(b => b.gx === gx && b.gy === gy)) return false;
+  if (bombs.some(b => b.gx === gx && b.gy === gy && !(who && b.owner === who && b.ghost))) return false;
   return true;
 }
 
-// ¿Puede la IA salir de esta casilla (donde plantaría la bomba) hasta una
-// casilla fuera de `sim`? BFS en la rejilla real: la propia casilla cuenta
-// como punto de partida (aunque la bomba esté ahí), el resto de casillas
-// deben estar libres de pared/bomba. Sin esto, la IA nunca se atrevía a soltar.
-function hasEscape(gx, gy, sim, dangerNow) {
-  // BFS desde la casilla de planta: solo se expande por casillas
-  // físicamente transitables (vacías y sin bomba). Acierta si se puede
-  // llegar a una casilla FUERA de `sim` (segura) atravesando el radio.
-  // Antes aceptaba cualquier vecino fuera de sim aunque tuviera bomba o
-  // fuera explosión activa → la IA "creía" que podía huir y moría.
-  // `dangerNow` rechaza casillas ya peligrosas por explosiones/bombas
-  // existentes (el radio de la bomba nueva aún no está en el mapa).
-  const seen = new Set([gx + ',' + gy]);
-  const q = [[gx, gy]];
-  while (q.length) {
-    const [x, y] = q.shift();
-    if (!sim.has(x + ',' + y)) return true;
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      const nx = x + dx, ny = y + dy, k = nx + ',' + ny;
-      if (seen.has(k) || !passable(nx, ny)) continue;
-      if (dangerNow && dangerNow.has(k)) continue;
-      seen.add(k); q.push([nx, ny]);
+// Casillas que cubre una bomba (incluye la suya). Un muro o un bloque cortan
+// el fuego, pero el bloque en sí también arde (igual que explodeBomb).
+function blastCells(gx, gy, fire) {
+  const out = [{ gx, gy }];
+  for (const [dx, dy] of DIRS) {
+    for (let i = 1; i <= fire; i++) {
+      const nx = gx + dx * i, ny = gy + dy * i;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
+      out.push({ gx: nx, gy: ny });
+      if (tiles[ny][nx] !== EMPTY) break;
     }
   }
-  return false;
+  return out;
 }
 
-// Distancia BFS desde una casilla hasta la casilla segura más cercana
-// (fuera de `sim`). Infinity si no hay ruta. La casilla inicial cuenta
-// como origen aunque esté dentro de `sim`.
-function distToSafe(start, sim) {
-  const [sx, sy] = start;
-  if (!sim.has(sx + ',' + sy)) return 0;
-  const dist = new Map([[sx + ',' + sy, 0]]);
-  const q = [[sx, sy]];
-  while (q.length) {
-    const [x, y] = q.shift();
-    const d = dist.get(x + ',' + y);
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      const nx = x + dx, ny = y + dy, k = nx + ',' + ny;
-      if (dist.has(k) || !passable(nx, ny)) continue;
-      if (!sim.has(k)) return d + 1;
-      dist.set(k, d + 1); q.push([nx, ny]);
+// Intervalos letales por casilla (índice y*COLS+x). `extra` simula una bomba
+// hipotética sin colocarla. Incluye el fuego activo y las cadenas.
+function buildThreats(extra) {
+  const threats = new Array(COLS * ROWS);
+  const add = (x, y, s, e) => {
+    const i = y * COLS + x;
+    (threats[i] || (threats[i] = [])).push({ s, e });
+  };
+  for (const e of explosions) add(e.gx, e.gy, 0, Math.max(0, e.t));
+
+  const bs = extra ? bombs.concat([extra]) : bombs.slice();
+  if (!bs.length) return threats;
+
+  const fuses = new Map(bs.map(b => [b, b.fuse]));
+  const blasts = new Map(bs.map(b => [b, blastCells(b.gx, b.gy, b.fire)]));
+  // Una bomba alcanzada por otra estalla 0,08 s después; esa puede encadenar.
+  for (let iter = 0; iter <= bs.length; iter++) {
+    for (const b of bs) {
+      const t = fuses.get(b);
+      for (const c of blasts.get(b)) {
+        for (const o of bs) {
+          if (o === b || o.gx !== c.gx || o.gy !== c.gy) continue;
+          const nt = Math.min(fuses.get(o), t + CHAIN_DELAY);
+          if (nt < fuses.get(o) - 1e-6) fuses.set(o, nt);
+        }
+      }
     }
   }
-  return Infinity;
+  for (const b of bs) {
+    const t = fuses.get(b);
+    for (const c of blasts.get(b)) add(c.gx, c.gy, t, t + BLAST_LIFE);
+  }
+  return threats;
 }
 
-// Primer paso de una ruta BFS desde (sx,sy) hasta la casilla más cercana
-// que cumpla isGoal. La casilla origen es transitable aunque esté bloqueada
-// (p. ej. la casilla de la propia bomba fantasma recién puesta).
-function firstStepTo(sx, sy, isGoal, avoid, allowDangerThrough) {
-  if (isGoal(sx, sy)) return null;
-  const prev = new Map(), q = [[sx, sy]];
-  const seen = new Set([sx + ',' + sy]);
-  let found = null;
-  while (q.length) {
-    const [x, y] = q.shift();
-    if (isGoal(x, y)) { found = [x, y]; break; }
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      const nx = x + dx, ny = y + dy, k = nx + ',' + ny;
-      if (seen.has(k)) continue;
-      // Solo casillas vacías y sin bomba: la excepción anterior dejaba pasar
-      // incluso bloques marrones como primer paso y la IA se quedaba
-      // empujando contra el bloque hasta explotar su propia bomba.
-      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
-      if (tiles[ny][nx] !== EMPTY) continue;
-      if (bombs.some(b => b.gx === nx && b.gy === ny)) continue;
-      // Por defecto NO se atraviesa peligro ajeno (`avoid`). Con
-      // allowDangerThrough (huida de la PROPIA bomba) sí se cruza el
-      // radio propio `sim` —es la única salida— pero las llamadas
-      // pasan `danger` como avoid SOLO cuando procede; ver usos.
-      // El origen puede estar en `avoid` (p. ej. casilla propia dentro
-      // del radio simulado): no bloquear el PRIMER paso por eso, o el
-      // BFS nunca sale y la IA no planta jamás (bug confirmado por
-      // simulación: escapeDirCheck siempre null).
-      if (avoid && avoid.has(k) && !allowDangerThrough && !(x === sx && y === sy)) continue;
-      seen.add(k); prev.set(k, [x, y]); q.push([nx, ny]);
+// ¿Está la casilla libre de fuego durante [t0, t1]? `margin` da colchón para
+// no rozar la explosión por un frame.
+function safeDuring(threats, x, y, t0, t1, margin) {
+  const list = threats[y * COLS + x];
+  if (!list) return true;
+  for (const iv of list) if (t0 <= iv.e + margin && t1 >= iv.s - margin) return false;
+  return true;
+}
+function timeToLethal(threats, x, y) {
+  const list = threats[y * COLS + x];
+  if (!list) return Infinity;
+  let t = Infinity;
+  for (const iv of list) if (iv.s < t) t = iv.s;
+  return t;
+}
+
+// Planificador tiempo-expandido: BFS por capas de 0,1 s. Cada estado es
+// (casilla, instante), así que puede esperar a que el fuego se apague. Exige
+// que la casilla de destino no arda durante el trayecto. Devuelve el PRIMER
+// paso y el instante de llegada, o null si no hay ruta segura en `maxT`.
+function planPath(p, sx, sy, isGoal, threats, cfg, maxT) {
+  const N = COLS * ROWS;
+  const moveTicks = Math.max(1, Math.ceil((TILE / (p.speed * 60)) / AI_STEP));
+  const maxTicks = Math.max(moveTicks, Math.round(maxT / AI_STEP));
+  const layers = Array.from({ length: maxTicks + 1 }, () => []);
+  const seen = new Uint8Array(N * (maxTicks + 1));
+  const start = sy * COLS + sx;
+  layers[0].push({ cell: start, first: null });
+  seen[start] = 1;
+
+  for (let t = 0; t <= maxTicks; t++) {
+    for (const st of layers[t]) {
+      const x = st.cell % COLS, y = (st.cell / COLS) | 0;
+      const now = t * AI_STEP;
+      if (t > 0 && isGoal(x, y, now)) return { first: st.first, arrive: now, x, y };
+
+      // esperar
+      const tw = (t + 1) * AI_STEP;
+      if (t + 1 <= maxTicks && !seen[(t + 1) * N + st.cell] &&
+          safeDuring(threats, x, y, now, tw, cfg.margin)) {
+        seen[(t + 1) * N + st.cell] = 1;
+        layers[t + 1].push({ cell: st.cell, first: st.first });
+      }
+      // avanzar una casilla
+      const t2 = t + moveTicks;
+      if (t2 > maxTicks) continue;
+      const arrive = t2 * AI_STEP;
+      // La casilla tiene que seguir segura no solo al llegar: también durante
+      // un margen amplio. Si no, la IA entra en el radio de una bomba activa,
+      // el modo huida la saca y el modo caza la vuelve a meter: oscila en el
+      // borde de la casilla hasta que estalla. Mejor rodearla o esperar.
+      const leave = arrive + Math.max(moveTicks * AI_STEP, cfg.fleeWindow);
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (!passable(nx, ny, p)) continue;
+        if (!safeDuring(threats, nx, ny, now, leave, cfg.margin)) continue;
+        const idx = t2 * N + ny * COLS + nx;
+        if (seen[idx]) continue;
+        seen[idx] = 1;
+        const dir = dx === 1 ? 'right' : dx === -1 ? 'left' : dy === 1 ? 'down' : 'up';
+        layers[t2].push({ cell: ny * COLS + nx, first: st.first || dir });
+      }
     }
   }
-  if (!found) return null;
-  // Reconstruir hasta el hijo directo del origen y devolver ESA dirección.
-  // BUG histórico: `par` es el padre de `cur`, no el primer paso; al
-  // terminar el bucle par era el origen y dx/dy salían 0 → siempre null
-  // salvo rutas de 1 paso. Por eso la IA nunca plantaba (escapeDirCheck
-  // siempre null en simulación) aunque hasEscape dijera que sí había salida.
-  let cur = found;
-  while (true) {
-    const par = prev.get(cur[0] + ',' + cur[1]);
-    if (!par) return null;
-    if (par[0] === sx && par[1] === sy) break;
-    cur = par;
-  }
-  const dx = cur[0] - sx, dy = cur[1] - sy;
-  if (dx === 1) return 'right'; if (dx === -1) return 'left';
-  if (dy === 1) return 'down'; if (dy === -1) return 'up';
   return null;
 }
 
-function findPath(sx, sy, isGoal, avoid) {
-  // BFS en rejilla; devuelve la primera dirección, o null si ya está en objetivo
-  if (isGoal(sx, sy)) return null;
-  const prev = new Map(), q = [[sx, sy]];
-  const seen = new Set([sx + ',' + sy]);
-  let found = null;
-  while (q.length) {
-    const [x, y] = q.shift();
-    if (isGoal(x, y)) { found = [x, y]; break; }
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-      const nx = x + dx, ny = y + dy, k = nx + ',' + ny;
-      const puHere = powerups.some(p => p.gx === nx && p.gy === ny);
-      // `avoid` (radio de bombas activas): la persecución NUNCA debe
-      // pisar peligro solo porque el destino esté al otro lado.
-      if (avoid && avoid.has(k)) continue;
-      if (!seen.has(k) && (passable(nx, ny) || puHere)) {
-        seen.add(k); prev.set(k, [x, y]); q.push([nx, ny]);
-      }
+// Distancias BFS (en pasos) a las casillas transitables cercanas.
+function bfsSteps(sx, sy, maxSteps, who) {
+  const dist = new Map([[sy * COLS + sx, 0]]);
+  const q = [[sx, sy, 0]];
+  for (let head = 0; head < q.length; head++) {
+    const [x, y, d] = q[head];
+    if (d >= maxSteps) continue;
+    for (const [dx, dy] of DIRS) {
+      const nx = x + dx, ny = y + dy, k = ny * COLS + nx;
+      if (dist.has(k) || !passable(nx, ny, who)) continue;
+      dist.set(k, d + 1);
+      q.push([nx, ny, d + 1]);
     }
   }
-  if (!found) return 'none';
-  // reconstruir hasta el hijo directo del origen (mismo bug que en
-  // firstStepTo: usar al padre como primer paso devolvía siempre 'none'
-  // excepto rutas de 1 paso → la IA "perseguía" en falso y vagaba
-  // entrando en radios de bombas activas).
-  let cur = found;
-  while (true) {
-    const par = prev.get(cur[0] + ',' + cur[1]);
-    if (!par) return 'none';
-    if (par[0] === sx && par[1] === sy) break;
-    cur = par;
+  return dist;
+}
+
+// Puntúa plantar en (x,y): daño al rival, trampa, bloques y salida propia.
+function evaluateSpot(p, enemy, x, y, dist, cfg) {
+  const blast = blastCells(x, y, p.fire);
+  const targets = [[enemy.gx, enemy.gy]];
+  if (cfg.predict) {
+    // Extrapola el movimiento del rival un paso (si se está moviendo).
+    const ex = Math.sign(enemy.x - enemy.prevX), ey = Math.sign(enemy.y - enemy.prevY);
+    if (ex || ey) {
+      const px = enemy.gx + ex, py = enemy.gy + ey;
+      if (px >= 0 && py >= 0 && px < COLS && py < ROWS) targets.push([px, py]);
+    }
   }
-  const dx = cur[0] - sx, dy = cur[1] - sy;
-  if (dx === 1) return 'right'; if (dx === -1) return 'left';
-  if (dy === 1) return 'down'; if (dy === -1) return 'up';
-  return 'none';
+  let hits = 0, blocks = 0;
+  for (const c of blast) {
+    if (targets.some(([tx, ty]) => tx === c.gx && ty === c.gy)) hits++;
+    if (tiles[c.gy][c.gx] === BLOCK) blocks++;
+  }
+
+  // Si le alcanza, valora dejarlo sin salida: menos huecos libres, mejor.
+  let trap = 0;
+  if (hits) {
+    let exits = 0;
+    for (const [dx, dy] of DIRS) {
+      const nx = enemy.gx + dx, ny = enemy.gy + dy;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || !passable(nx, ny)) continue;
+      if (!blast.some(c => c.gx === nx && c.gy === ny)) exits++;
+    }
+    trap = Math.max(0, 3 - exits);
+  }
+
+  let score = hits ? 120 + trap * 18 : 0;
+  if (blocks) {
+    score += 16 + blocks * 8;
+    // Los bloques que acercan al rival valen más: cavar hacia él abre línea
+    // de tiro; cavar lejos solo pierde tiempo.
+    let nearest = 99;
+    for (const c of blast) if (tiles[c.gy][c.gx] === BLOCK) nearest = Math.min(nearest,
+      Math.abs(c.gx - enemy.gx) + Math.abs(c.gy - enemy.gy));
+    score += Math.max(0, 9 - nearest) * 5;
+  }
+  score -= dist * 2;
+  // No perder el tiempo plantando lejos del rival si hay algo parecido cerca.
+  score -= Math.max(0, Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) - 4) * 1.5;
+  if (score < cfg.bombScore) return { score, x, y, dist, escape: false };
+
+  // ¿Tengo salida real antes de que estalle mi propia bomba? La ruta se
+  // calcula por DISTANCIA hasta una casilla que no vuelva a arder nunca: así
+  // no se aceptan escapes que acaban en un callejón sin salida.
+  const extra = { gx: x, gy: y, fire: p.fire, fuse: FUSE_TIME, owner: p };
+  const threats = buildThreats(extra);
+  // La mecha real puede ser menor por reacción en cadena: el plazo de huida
+  // es el primer instante letal de la propia casilla, no siempre 2,2 s.
+  const deadline = timeToLethal(threats, x, y) - 0.1;
+  const esc = escapeRoute(p, threats, deadline, cfg, x, y);
+  const escape = !!esc;
+  if (!escape) score -= 400;
+  return { score, x, y, dist, escape, hits, blocks };
+}
+
+// Mejores casillas donde plantar (ordenadas). Vacío si no puedo plantar o
+// ninguna merece la pena.
+function chooseSpots(p, enemy, cfg) {
+  if (p.activeBombs >= p.maxBombs || p.spawnShield > 0) return [];
+  const dist = bfsSteps(p.gx, p.gy, cfg.range, p);
+  const spots = [];
+  for (const [k, d] of dist) {
+    const x = k % COLS, y = (k / COLS) | 0;
+    const blast = blastCells(x, y, p.fire);
+    const touchesBlock = blast.some(c => tiles[c.gy][c.gx] === BLOCK);
+    const touchesEnemy = blast.some(c => c.gx === enemy.gx && c.gy === enemy.gy);
+    if (!touchesBlock && !touchesEnemy) continue;
+    const ev = evaluateSpot(p, enemy, x, y, d, cfg);
+    if (ev.score >= cfg.bombScore) spots.push(ev);
+  }
+  spots.sort((a, b) => b.score - a.score);
+  return spots.slice(0, 5);
+}
+
+// Power-up más rentable con ruta segura.
+function choosePowerup(p, threats, cfg) {
+  const val = pu => pu.kind === 'B' ? 2 : pu.kind === 'F' ? 1.5 : 1;
+  const order = powerups.slice().sort((a, b) =>
+    (Math.abs(a.gx - p.gx) + Math.abs(a.gy - p.gy) - val(a)) -
+    (Math.abs(b.gx - p.gx) + Math.abs(b.gy - p.gy) - val(b)));
+  for (const pu of order) {
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === pu.gx && y === pu.gy, threats, cfg, cfg.horizon);
+    if (plan) return plan;
+  }
+  return null;
+}
+
+function wanderDir(p, threats, cfg) {
+  const opts = [];
+  for (const d of ['up', 'down', 'left', 'right']) {
+    const [nx, ny] = neighborCoords(p, d);
+    if (passable(nx, ny, p) && safeDuring(threats, nx, ny, 0, 0.3, cfg.margin)) opts.push(d);
+  }
+  return opts.length ? opts[Math.floor(Math.random() * opts.length)] : null;
+}
+
+// Sin salida calculable: el vecino que tarde más en arder.
+function desperateDir(p, threats) {
+  let best = null, bestT = -1;
+  for (const d of ['up', 'down', 'left', 'right']) {
+    const [nx, ny] = neighborCoords(p, d);
+    if (!passable(nx, ny, p)) continue;
+    const t = timeToLethal(threats, nx, ny);
+    if (t > bestT) { bestT = t; best = d; }
+  }
+  return best;
+}
+
+// Ruta de escape REAL: BFS por casillas hasta la primera que no vuelva a
+// arder (sin amenazas de ningún tipo), sin pasar por casillas que estén en
+// llamas al cruzar. Se compromete la ruta entera, no solo el primer paso:
+// antes la IA replanificaba cada 0,1 s y acababa metiéndose en callejones sin
+// salida o dudando hasta que la bomba estallaba.
+function escapeRoute(p, threats, deadline, cfg, sx, sy) {
+  const mt = TILE / (p.speed * 60);          // segundos por casilla
+  const maxD = Math.floor((deadline - mt * 0.6) / mt);
+  if (maxD < 1) return null;
+  const N = COLS * ROWS;
+  const prev = new Int16Array(N).fill(-1);
+  const dist = new Int16Array(N).fill(-1);
+  const start = (sy === undefined ? p.gy : sy) * COLS + (sx === undefined ? p.gx : sx);
+  dist[start] = 0;
+  const q = [start];
+  for (let h = 0; h < q.length; h++) {
+    const cell = q[h], x = cell % COLS, y = (cell / COLS) | 0, d = dist[cell];
+    if (d > 0 && !threats[cell]) {
+      const route = [];
+      for (let c = cell; c !== start; c = prev[c]) route.push(c);
+      route.reverse();
+      return { route, arrive: d * mt };
+    }
+    if (d >= maxD) continue;
+    const t0 = d * mt, t1 = t0 + Math.max(mt * 1.5, 1.0);
+    for (const [dx, dy] of DIRS) {
+      const nx = x + dx, ny = y + dy;
+      if (!passable(nx, ny, p)) continue;
+      const k = ny * COLS + nx;
+      if (dist[k] !== -1) continue;
+      if (!safeDuring(threats, nx, ny, t0, t1, cfg.margin)) continue;
+      dist[k] = d + 1;
+      prev[k] = cell;
+      q.push(k);
+    }
+  }
+  return null;
+}
+
+// Sigue la ruta comprometida paso a paso. Devuelve true si sigue en marcha.
+function followRoute(p, ai, threats, dt, cfg) {
+  const mt = TILE / (p.speed * 60);
+  while (ai.route && ai.route.length) {
+    const cell = ai.route[0];
+    const gx = cell % COLS, gy = (cell / COLS) | 0;
+    const tx = gx * TILE + TILE / 2, ty = gy * TILE + TILE / 2;
+    // La ruta puede haberse invalidado (bomba nueva, bloque destruido...).
+    if (!passable(gx, gy, p) || !safeDuring(threats, gx, gy, 0, mt * 2, cfg.margin)) {
+      ai.route = null;
+      return false;
+    }
+    if (Math.abs(tx - p.x) <= 2.5 && Math.abs(ty - p.y) <= 2.5) {
+      ai.route.shift();                       // casilla alcanzada
+      continue;
+    }
+    if (Math.abs(tx - p.x) > 2.5) movePlayer(p, Math.sign(tx - p.x), 0, dt);
+    else movePlayer(p, 0, Math.sign(ty - p.y), dt);
+    return true;
+  }
+  ai.route = null;
+  return false;
+}
+
+function stepAI(p, dir, dt, threats) {
+  if (!dir) return;
+  const [nx, ny] = neighborCoords(p, dir);
+  if (!passable(nx, ny, p)) { p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; return; }
+  // Revalidar el destino con las mechas ACTUALES: un plan calculado hace
+  // 0,3 s puede llevar justo a una casilla que estalla al llegar.
+  const tx = nx * TILE + TILE / 2, ty = ny * TILE + TILE / 2;
+  const tMove = Math.max(0.05, Math.hypot(tx - p.x, ty - p.y) / (p.speed * 60));
+  if (!safeDuring(threats, nx, ny, 0, tMove * 2, 0.03)) {
+    p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; return;
+  }
+  if (dir === 'up') movePlayer(p, 0, -1, dt);
+  else if (dir === 'down') movePlayer(p, 0, 1, dt);
+  else if (dir === 'left') movePlayer(p, -1, 0, dt);
+  else movePlayer(p, 1, 0, dt);
+  // Avanza hasta el CENTRO de la casilla destino antes de replanificar. Si se
+  // corta al cruzar el borde, la IA queda a caballo entre dos casillas y el
+  // planificador oscila izquierda/derecha sin avanzar.
+  if (Math.abs(p.x - tx) < 3 && Math.abs(p.y - ty) < 3) {
+    p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0;
+  }
 }
 
 function updateAI(p, enemy, dt) {
+  const cfg = aiCfg();
   const ai = p.ai;
-  ai.repath -= dt;
+  ai.think -= dt;
+
+  const threats = buildThreats();
+
+  const tLethal = timeToLethal(threats, p.gx, p.gy);
+  // Sólo se huye cuando el fuego llega de verdad: forzar la huida con
+  // cualquier bomba propia hacía que la IA entrara y saliera del radio de su
+  // propia bomba (tira y afloja) hasta quedarse sin tiempo.
+  const mustFlee = tLethal <= cfg.fleeWindow;
+
+  // Detector de atascos: si no avanza, elige una dirección libre al azar.
   ai.stuckT -= dt;
-  ai.stuckFrames = (ai.stuckFrames || 0) + 1;
-  const moved = Math.abs(p.x - ai.lx) + Math.abs(p.y - ai.ly);
-  const movedCum = Math.abs(p.x - ai.lastX) + Math.abs(p.y - ai.lastY);
-  if (movedCum < 2) ai.stuckFrames++; else ai.stuckFrames = 0;
-  ai.lastX = p.x; ai.lastY = p.y;
-  if (ai.stuckT <= 0) { ai.stuckT = 0.6; ai.stuck = moved < 6; ai.lx = p.x; ai.ly = p.y; }
-  // Si lleva >1s sin moverse de verdad, fuerzo una dirección libre ya:
-  // sin esto la IA se quedaba "empujando" una esquina/bloque hasta morir.
-  if (ai.stuckFrames > 60) {
-    const free = ['up','down','left','right'].filter(dcheck => {
-      const [nx, ny] = neighborCoords(p, dcheck);
-      return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS &&
-             tiles[ny][nx] === EMPTY &&
-             !bombs.some(b => b.gx === nx && b.gy === ny);
-    });
-    if (free.length) { ai.dir = free[Math.floor(Math.random() * free.length)]; ai.stuckFrames = 0; }
+  if (ai.stuckT <= 0) {
+    ai.stuckT = 0.5;
+    if (!mustFlee && Math.abs(p.x - ai.chkX) + Math.abs(p.y - ai.chkY) < 4) {
+      ai.dir = wanderDir(p, threats, cfg);
+      ai.think = 0;
+    }
+    ai.chkX = p.x; ai.chkY = p.y;
   }
 
-  const danger = dangerMap();
-  // dangerMap() YA incluye el radio completo de TODA bomba activa
-  // (fuse <= 2.3 cubre la mecha entera de 2,2 s). El peligroso invento
-  // anterior (`dangerSoon` solo a <1,0 s) hacía que la IA, tras huir a
-  // una casilla segura, volviera a vagar/perseguir DENTRO del radio de
-  // su propia bomba recién puesta y muriera a los ~3,4 s cuando esa
-  // bomba (o la segunda, en cadena) explotaba. Confirmado con traza:
-  // la explosión letal era la suya, plantada en otra casilla.
-  // Por eso dangerSoon == danger: memoria total mientras haya bomba viva.
-  const dangerSoon = danger;
-  // ¡Fuego activo = peligro SIEMPRE, y el BFS de huida lo AVOIDea de verdad!
-  // dangerMap() ya mete las explosiones en `danger`, pero la huida llamaba
-  // a firstStepTo SIN avoid, así que "huía" atravesando llamas y moría
-  // dentro de ellas (traza: peligro=false/dir=left cruzando (10,2) en fuego).
-  // Ahora: peligro de huida = danger ∪ fuego activo, y avoid = ese mismo
-  // conjunto. Cruzar el radio de la PROPIA bomba aún sin explotar sí está
-  // permitido porque esa bomba NO está en `danger` hasta que explota...
-  // salvo que ya esté en el mapa de peligro: en ese caso el primer paso
-  // desde el origen queda exento (ver firstStepTo).
-  const fireSet = new Set(explosions.map(e => e.gx + ',' + e.gy));
-  const dangerAll = new Set([...danger, ...fireSet]);
-  const inDanger = dangerAll.has(p.gx + ',' + p.gy) || inExplosion(p.x, p.y);
-  // ¡Bomba bajo los pies! huir YA, sin esperar al plan de ruta.
-  const onOwnBomb = bombs.some(b => b.gx === p.gx && b.gy === p.gy);
-  // NOTA: no hay atajo "vecina segura inmediata" ni "salida aleatoria si
-  // estoy atascado": ambas elegían direcciones sin ruta completa y la IA
-  // moría a los ~3,4 s (primera bomba propia). La huida la decide SOLO el
-  // BFS a la casilla segura más cercana, más abajo.
-
-  if (inDanger) {
-    // huir a la casilla segura más cercana
-    // Evita apoyar la ruta en casillas ya peligrosas por otras
-    // bombas/explosiones: antes el BFS saltaba por encima y la IA
-    // "huía" a través del fuego... y moría en la esquina.
-    // Sin `avoid`: huir DEBE poder cruzar su propio radio ya en peligro
-    // (toda la condición de salida es llegar a una casilla fuera de
-    // `danger` atravesando las peligrosas). Con avoid=danger el BFS no
-    // encontraba ningún primer paso y la IA moría en su bomba (~3,4 s).
-    // Objetivo: casilla fuera de `dangerSoon` (incluye radios a <1 s).
-    // Si ya está en una segura, se QUEDA QUIETA: antes oscilaba
-    // arriba/abajo "persiguiendo sombras" y pisaba el fuego al oscilar.
-    // Objetivo: casilla fuera de dangerAll (bombas + fuego activo).
-    // avoid=dangerAll: el BFS nunca cruza llamas; el origen queda exento
-    // para el primer paso (puede estar pisando su propia bomba).
-    const dir = firstStepTo(p.gx, p.gy, (x, y) => !dangerAll.has(x + ',' + y), dangerAll);
-    if (dir && dir !== 'none') ai.dir = dir;
-    else {
-      const opts = ['up','down','left','right'].filter(d => !danger.has(neighbor(p, d)));
-      ai.dir = opts.length ? opts[Math.floor(Math.random()*opts.length)] : ai.dir;
-    }
-    p.ai.danger = true;
-  } else {
-    p.ai.danger = false;
-    // ¡Refugio tranquilo! Si hay alguna bomba a <1,5 s de explotar y la
-    // IA ya está en una casilla segura, se queda QUIETA (ni persigue ni
-    // vaga). Antes vagaba junto al radio y a los 3,4 s pisaba el fuego
-    // de su propia bomba (confirmado en traza frame a frame).
-    const bombSoon = bombs.some(b => b.fuse < 2.3);
-    if (bombSoon && !dangerSoon.has(p.gx + ',' + p.gy)) {
-      ai.dir = null;
-      return;
-    }
-    // ¿puedo poner una bomba útil? cerca del enemigo o junto a un bloque rompible
-    const distE = Math.abs(enemy.gx - p.gx) + Math.abs(enemy.gy - p.gy);
-    const nearBlock = [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy]) => {
-      const nx = p.gx + dx, ny = p.gy + dy;
-      return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && tiles[ny][nx] === BLOCK;
-    });
-    const canBomb = p.activeBombs < p.maxBombs;
-    // Solo planta si, tras soltar, tendría una ruta de escape real fuera del radio de explosión.
-    if (canBomb && (distE <= 4 || nearBlock) && p.spawnShield <= 0) {
-      // simula el peligro de la bomba que pondría ahora
-      const sim = new Set(danger);
-      sim.add(p.gx + ',' + p.gy);
-      for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-        for (let i = 1; i <= p.fire; i++) {
-          const nx = p.gx + dx*i, ny = p.gy + dy*i;
-          if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
-          const t = tiles[ny][nx];
-          if (t === WALL) break;
-          sim.add(nx + ',' + ny);
-          if (t === BLOCK) break;
-        }
-      }
-      // Además de tener ruta de escape, exige que el PRIMER PASO de la
-      // ruta sea una casilla vacía real (no solo "alguna vecina vacía"):
-      // si la única ruta pasa por un bloque o por la propia casilla de la
-      // bomba, no plantar. Esto es lo que mataba a la IA en su esquina.
-      // La ruta de escape SÍ puede cruzar el radio propio (sim), porque
-      // es la única forma de salir... pero NUNCA a través del peligro
-      // ajeno (`danger`): eso era lo que mataba a la IA en su esquina.
-      // firstStepTo con avoid=danger bloquea el radio ajeno; el radio
-      // propio se cruza porque no está en `danger` hasta plantar.
-      // La ruta debe existir cruzando el radio propio (`sim`) pero sin
-      // pisar peligro ajeno (`danger`). Sin avoid=danger, firstStepTo
-      // devolvía rutas por casillas ya en llamas y la IA no plantaba
-      // nunca tras el endurecimiento; con solo-danger, planta cuando
-      // hay salida real y huye cruzando su propio radio.
-      // OJO: `sim` = danger ∪ radio propio. La ruta debe llegar a una
-      // casilla FUERA de sim cruzando el radio propio, pero SIN pisar
-      // peligro ajeno. Por eso el avoid es SOLO `danger` (el radio propio
-      // aún no está en `danger` hasta plantar); evitar `sim` haría la
-      // condición imposible y la IA no plantaría nunca.
-      const escapeDirCheck = firstStepTo(p.gx, p.gy, (x, y) => !sim.has(x + ',' + y), danger, true);
-      const hasRealNeighbor = escapeDirCheck !== null &&
-        ((() => { const [nx, ny] = neighborCoords(p, escapeDirCheck);
-          return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && tiles[ny][nx] === EMPTY; })());
-      if (escapeDirCheck !== null && hasRealNeighbor) {
-        placeBomb(p);
-        const d2 = dangerMap();
-        // Huir de SU propia bomba recién puesta: sim incluye su radio real.
-        // La casilla de la bomba es transitable para SALIR (fantasma);
-        // findPath la bloquea, así que la salida se elige entre vecinas
-        // seguras con ruta propia. Fallback: la vecina no-pared menos mala.
-        // Ruta completa BFS hasta la casilla segura más cercana y primer
-        // paso: en una esquina todas las vecinas están dentro del radio,
-        // así que buscar una vecina "segura" siempre fallaba.
-        // Tras plantar, la ruta debe evitar además las casillas ya
-        // peligrosas por bombas/explosiones existentes (`danger`).
-        const escapeDir = firstStepTo(p.gx, p.gy, (x, y) => !sim.has(x + ',' + y), danger, true);
-        if (escapeDir) ai.dir = escapeDir;
-        else {
-          const anyDir = ['up','down','left','right'].find(dcheck => {
-            const [nx, ny] = neighborCoords(p, dcheck);
-            return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && tiles[ny][nx] === EMPTY;
-          });
-          if (anyDir) ai.dir = anyDir;
-        }
+  if (mustFlee) {
+    ai.mode = 'flee';
+    // Seguir la ruta ya comprometida (sin replanificar a mitad de camino:
+    // replanificar cada 0,1 s hacía que la IA dudara y muriera).
+    if (ai.route && followRoute(p, ai, threats, dt, cfg)) return;
+    ai.dir = null;
+    if (ai.think <= 0 || !ai.fleeDir) {
+      ai.think = 0.10;
+      const esc = escapeRoute(p, threats, tLethal, cfg);
+      if (esc) {
+        ai.fleeDir = null;
+        ai.route = esc.route;
+        followRoute(p, ai, threats, dt, cfg);
         return;
       }
+      // Sin casilla totalmente segura alcanzable: planificador con espera.
+      const plan = planPath(p, p.gx, p.gy,
+        (x, y) => !threats[y * COLS + x],
+        threats, cfg, cfg.horizon);
+      ai.fleeDir = plan ? plan.first : desperateDir(p, threats);
     }
-    // perseguir al enemigo, o ir a por un power-up cercano
-    if (ai.repath <= 0) {
-      ai.repath = 0.35;
-      const nearPU = powerups.find(pu => Math.abs(pu.gx - p.gx) + Math.abs(pu.gy - p.gy) <= 4);
-      let dir;
-      // Perseguir/recoger SIN pisar el radio de ninguna bomba activa
-      // (`danger`): antes findPath cruzaba fuego y la IA moría a los
-      // ~3,4 s con su propia bomba plantada en la casilla vecina.
-      if (nearPU) dir = findPath(p.gx, p.gy, (x, y) => x === nearPU.gx && y === nearPU.gy, danger);
-      else dir = findPath(p.gx, p.gy, (x, y) => x === enemy.gx && y === enemy.gy, danger);
-      if (dir === null) ai.dir = null;              // ya encima del objetivo
-      else if (dir === 'none' || ai.stuck) {          // sin ruta: vagar
-        // Vagar NUNCA hacia el radio de una bomba activa.
-        const opts = ['up','down','left','right'].filter(d => {
-          const [nx, ny] = neighborCoords(p, d);
-          return passable(nx, ny) && !danger.has(nx + ',' + ny);
-        });
-        ai.dir = opts.length ? opts[Math.floor(Math.random()*opts.length)] : null;
-      } else ai.dir = dir;
+    stepAI(p, ai.fleeDir, dt, threats);
+    return;
+  }
+  ai.fleeDir = null;
+  // Si quedaba ruta de escape, terminarla antes de volver a cazar (la ruta
+  // acaba en una casilla sin ninguna amenaza).
+  if (ai.route && followRoute(p, ai, threats, dt, cfg)) return;
+
+  if (ai.think > 0 && ai.dir) { stepAI(p, ai.dir, dt, threats); return; }
+  ai.think = cfg.think;
+  ai.mode = 'hunt';
+
+  // 1) ¿Merece la pena plantar aquí mismo?
+  const spots = chooseSpots(p, enemy, cfg);
+  for (const s of spots) {
+    if (s.dist !== 0) break;
+    if (!s.escape) continue;
+    // Comprobación final con las mechas de ESTE frame (pudieron bajar desde
+    // que se puntuó la casilla) y ruta de escape completa comprometida.
+    const probeBomb = { gx: p.gx, gy: p.gy, fire: p.fire, fuse: FUSE_TIME, owner: p };
+    const probe = buildThreats(probeBomb);
+    const esc = escapeRoute(p, probe, timeToLethal(probe, p.gx, p.gy) - 0.1, cfg);
+    if (!esc) continue;
+    if (!placeBomb(p)) continue;
+    ai.dir = null;
+    ai.fleeDir = null;
+    ai.route = esc.route;
+    ai.mode = 'flee';
+    followRoute(p, ai, probe, dt, cfg);
+    return;
+  }
+
+  // 2) Acercarse a una casilla desde la que bombardear.
+  for (const s of spots) {
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === s.x && y === s.y, threats, cfg, cfg.horizon);
+    if (plan && plan.first) {
+      ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
+      stepAI(p, ai.dir, dt, threats);
+      return;
     }
   }
 
-  const d = ai.dir;
-  if (d === 'up') movePlayer(p, 0, -1, dt);
-  else if (d === 'down') movePlayer(p, 0, 1, dt);
-  else if (d === 'left') movePlayer(p, -1, 0, dt);
-  else if (d === 'right') movePlayer(p, 1, 0, dt);
+  // 3) Power-up cercano y seguro (prioridad si está a menos de ~0,6 s).
+  const pu = choosePowerup(p, threats, cfg);
+  if (pu && pu.first) {
+    if (pu.arrive <= 0.6) { ai.dir = pu.first; stepAI(p, ai.dir, dt, threats); return; }
+  }
+
+  // 4) Acercarse al rival para tener línea de tiro.
+  const close = planPath(p, p.gx, p.gy,
+    (x, y) => Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) <= 2,
+    threats, cfg, cfg.horizon);
+  if (close && close.first) {
+    ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || close.first) : close.first;
+    stepAI(p, ai.dir, dt, threats);
+    return;
+  }
+
+  // 5) Recoger el power-up aunque esté algo más lejos, o vagar.
+  if (pu && pu.first) { ai.dir = pu.first; stepAI(p, ai.dir, dt, threats); return; }
+  ai.dir = wanderDir(p, threats, cfg);
+  stepAI(p, ai.dir, dt, threats);
 }
-function neighbor(p, d) { const [x, y] = neighborCoords(p, d); return x + ',' + y; }
+
 function neighborCoords(p, d) {
   if (d === 'up') return [p.gx, p.gy - 1];
   if (d === 'down') return [p.gx, p.gy + 1];
@@ -1049,6 +1191,17 @@ document.getElementById('modeBtn').addEventListener('click', e => {
     players = [makePlayer(1,1,'#3fa7ff','#1c5f9e',false), makePlayer(COLS-2,1,'#ff5e4d','#b03224',!mode2P)]; }
   else newRound();
   updateHUD();
+});
+
+// Dificultad de la IA (se recuerda entre partidas si el navegador lo permite).
+const aiSel = document.getElementById('aiLevel');
+try { const saved = localStorage.getItem('bm_ai'); if (AI_LEVELS[saved]) aiLevel = saved; } catch (e) {}
+aiSel.value = aiLevel;
+aiSel.addEventListener('change', e => {
+  aiLevel = e.target.value;
+  try { localStorage.setItem('bm_ai', aiLevel); } catch (e) {}
+  for (const p of players) if (p && p.isAI) { p.ai.think = 0; p.ai.fleeDir = null; p.ai.route = null; }
+  SFX.pickup();
 });
 
 // ============ Arranque (menú con arena de fondo) ============
