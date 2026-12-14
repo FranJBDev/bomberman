@@ -206,7 +206,7 @@ function isBlockedAt(px, py, p) {
         // siga dentro de la casilla de la bomba. En cuanto el centro cruza
         // el borde, la bomba se vuelve sólida y ya no puede reentrar.
         const cxT = gx*TILE + TILE/2, cyT = gy*TILE + TILE/2;
-        if (Math.abs(p.x - cxT) < TILE/2 && Math.abs(p.y - cyT) < TILE/2) continue;
+        if (Math.abs(p.x - cxT) <= TILE/2 && Math.abs(p.y - cyT) <= TILE/2) continue;
         bomb.ghost = false;
       }
       return true;
