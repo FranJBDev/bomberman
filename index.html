@@ -110,7 +110,7 @@ function makePlayer(startGX, startGY, color, dark, isAI) {
   return {
     gx: startGX, gy: startGY,
     x: startGX * TILE + TILE/2, y: startGY * TILE + TILE/2,
-    r: 15, speed: 3.0, fire: 2, maxBombs: 1, activeBombs: 0,
+    r: 15, speed: isAI ? 3.3 : 3.0, fire: 2, maxBombs: 1, activeBombs: 0,
     color, dark, isAI, alive: true, spawnShield: 1.2,
     ai: { dir: null, danger: false, target: null, repath: 0, stuckT: 0, lx: 0, ly: 0 },
     animT: Math.random() * 10
@@ -216,8 +216,8 @@ function movePlayer(p, dx, dy, dt) {
   // alineación suave con el centro de la casilla para giros de 90°
   const cx = Math.floor(p.x / TILE)*TILE + TILE/2;
   const cy = Math.floor(p.y / TILE)*TILE + TILE/2;
-  if (dx !== 0 && Math.abs(cy - p.y) > 0 && Math.abs(cy - p.y) < 7 && dy === 0) my = (cy - p.y) * 0.5;
-  if (dy !== 0 && Math.abs(cx - p.x) > 0 && Math.abs(cx - p.x) < 7 && dx === 0) mx = (cx - p.x) * 0.5;
+  if (dx !== 0 && Math.abs(cy - p.y) > 0 && Math.abs(cy - p.y) < 11 && dy === 0) my = (cy - p.y) * 0.6;
+  if (dy !== 0 && Math.abs(cx - p.x) > 0 && Math.abs(cx - p.x) < 11 && dx === 0) mx = (cx - p.x) * 0.6;
 
   if (mx !== 0 && !isBlockedAt(p.x + mx, p.y, p)) p.x += mx;
   if (my !== 0 && !isBlockedAt(p.x, p.y + my, p)) p.y += my;
@@ -238,7 +238,7 @@ function dangerMap() {
   const add = (x, y) => danger.add(x + ',' + y);
   for (const e of explosions) add(e.gx, e.gy);
   for (const b of bombs) {
-    if (b.fuse > 0.9) continue;
+    if (b.fuse > 1.5) continue;
     add(b.gx, b.gy);
     for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
       for (let i = 1; i <= b.fire; i++) {
@@ -298,6 +298,14 @@ function updateAI(p, enemy, dt) {
 
   const danger = dangerMap();
   const inDanger = danger.has(p.gx + ',' + p.gy) || inExplosion(p.x, p.y);
+  // Salida inmediata: si estoy atrapado en una línea de fuego, corre perpendicular YA.
+  if (inDanger && ai.stuck) {
+    const opts = ['up','down','left','right'].filter(d => {
+      const [nx, ny] = neighborCoords(p, d);
+      return passable(nx, ny) && !danger.has(nx + ',' + ny);
+    });
+    if (opts.length) ai.dir = opts[Math.floor(Math.random()*opts.length)];
+  }
 
   if (inDanger) {
     // huir a la casilla segura más cercana
@@ -317,14 +325,27 @@ function updateAI(p, enemy, dt) {
       return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && tiles[ny][nx] === BLOCK;
     });
     const canBomb = p.activeBombs < p.maxBombs;
-    // no bombardear si mi propia casilla actual es la única salida... (el escape se planea tras soltar)
-    if (canBomb && (distE <= 2 || nearBlock) && Math.random() < 0.02) {
-      placeBomb(p);
-      // tras soltar, buscar escape enseguida
-      const d2 = dangerMap();
-      const dir = findPath(p.gx, p.gy, (x, y) => !d2.has(x + ',' + y) && tiles[y][x] !== WALL);
-      if (dir && dir !== 'none') ai.dir = dir;
-      return;
+    // Solo planta si, tras soltar, tendría una ruta de escape real fuera del radio de explosión.
+    if (canBomb && (distE <= 3 || nearBlock) && Math.random() < 0.03) {
+      // simula el peligro de la bomba que pondría ahora
+      const sim = new Set(danger);
+      sim.add(p.gx + ',' + p.gy);
+      for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        for (let i = 1; i <= p.fire; i++) {
+          const nx = p.gx + dx*i, ny = p.gy + dy*i;
+          if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
+          const t = tiles[ny][nx];
+          if (t === WALL) break;
+          sim.add(nx + ',' + ny);
+          if (t === BLOCK) break;
+        }
+      }
+      const escape = findPath(p.gx, p.gy, (x, y) => !sim.has(x + ',' + y) && tiles[y][x] !== WALL);
+      if (escape && escape !== 'none') {
+        placeBomb(p);
+        ai.dir = escape;
+        return;
+      }
     }
     // perseguir al enemigo, o ir a por un power-up cercano
     if (ai.repath <= 0) {
