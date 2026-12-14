@@ -168,9 +168,14 @@ function explodeBomb(b, time) {
     // reacción en cadena
     const chain = bombs.find(o => o !== b && o.gx === c.gx && o.gy === c.gy && o.fuse > 0.05);
     if (chain) chain.fuse = Math.min(chain.fuse, 0.08);
-    // power-up destruido si la explosión lo toca
+    // power-up destruido si la explosión lo toca — EXCEPTO los recién
+    // revelados por ESTA explosión (t<0.05): antes, el bucle destruía en
+    // el mismo frame al power-up que destroyBlock acababa de crear en la
+    // casilla del bloque rompido, y nadie veía nunca ninguno (bug
+    // confirmado: el test llamaba destroyBlock() a secas, sin pasar por
+    // explodeBomb(), y el spawn parecía correcto al 55%).
     const pu = powerups.find(p => p.gx === c.gx && p.gy === c.gy);
-    if (pu) pu.dead = true;
+    if (pu && pu.t >= 0.05) pu.dead = true;
   }
   powerups = powerups.filter(p => !p.dead);
   // partículas
