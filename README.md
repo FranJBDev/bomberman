@@ -61,3 +61,4 @@ bomberman/
 - Render en Canvas 2D con tiles de 48 px (lienzo 616×528), píxel-art dibujado por código.
 - IA con búsqueda en anchura (BFS): mapa de peligro (bombas a punto de explotar + explosiones activas), escape, persecución, recogida de power-ups y recolocación tras plantar una bomba.
 - Sin imágenes ni audio externos: todo procedural.
+# bomberman
