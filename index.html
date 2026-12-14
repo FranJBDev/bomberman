@@ -145,7 +145,7 @@ function placeBomb(p) {
   const gx = Math.floor(p.x / TILE), gy = Math.floor(p.y / TILE);
   if (bombs.some(b => b.gx === gx && b.gy === gy)) return;
   bombs.push({ gx, gy, x: gx*TILE + TILE/2, y: gy*TILE + TILE/2,
-               fuse: 2.2, fire: p.fire, owner: p });
+               fuse: 2.2, fire: p.fire, owner: p, ghost: true });
   p.activeBombs++;
 }
 
@@ -200,11 +200,17 @@ function isBlockedAt(px, py, p) {
     if (gx < 0 || gy < 0 || gx >= COLS || gy >= ROWS) return true;
     if (tiles[gy][gx] !== EMPTY) return true;
     const bomb = bombs.find(b => b.gx === gx && b.gy === gy);
-    if (bomb && bomb.owner === p) {
-      // puede salir de su propia bomba, pero no reentrar: si el centro ya salió de la casilla, bloquea
-      const cxT = gx*TILE + TILE/2, cyT = gy*TILE + TILE/2;
-      if (Math.abs(p.x - cxT) > TILE/2 - 2 || Math.abs(p.y - cyT) > TILE/2 - 2) return true;
-    } else if (bomb) return true;
+    if (bomb) {
+      if (bomb.owner === p && bomb.ghost) {
+        // Fantasma: el dueño puede moverse libremente mientras su CENTRO
+        // siga dentro de la casilla de la bomba. En cuanto el centro cruza
+        // el borde, la bomba se vuelve sólida y ya no puede reentrar.
+        const cxT = gx*TILE + TILE/2, cyT = gy*TILE + TILE/2;
+        if (Math.abs(p.x - cxT) < TILE/2 && Math.abs(p.y - cyT) < TILE/2) continue;
+        bomb.ghost = false;
+      }
+      return true;
+    }
   }
   return false;
 }
