@@ -180,7 +180,7 @@ function makePlayer(startGX, startGY, color, dark, isAI) {
     prevX: x, prevY: y,
     // Estado de la IA: dirección actual, dirección de huida, temporizador de
     // decisión y detector de atascos. La planificación vive en updateAI().
-    ai: { dir: null, fleeDir: null, route: null, think: 0, mode: 'hunt', stuckT: 0.5, chkX: x, chkY: y },
+    ai: { dir: null, fleeDir: null, route: null, target: null, stepTo: null, routeBlocked: false, think: 0, mode: 'hunt', stuckT: 0.5, chkX: x, chkY: y },
     animT: Math.random() * 10
   };
 }
@@ -571,7 +571,7 @@ function evaluateSpot(p, enemy, x, y, dist, cfg) {
   // La mecha real puede ser menor por reacción en cadena: el plazo de huida
   // es el primer instante letal de la propia casilla, no siempre 2,2 s.
   const deadline = timeToLethal(threats, x, y) - 0.1;
-  const esc = escapeRoute(p, threats, deadline, cfg, x, y);
+  const esc = escapeRoute(p, threats, deadline, cfg, x, y, enemy, false);
   const escape = !!esc;
   if (!escape) score -= 400;
   return { score, x, y, dist, escape, hits, blocks };
@@ -635,7 +635,7 @@ function desperateDir(p, threats) {
 // llamas al cruzar. Se compromete la ruta entera, no solo el primer paso:
 // antes la IA replanificaba cada 0,1 s y acababa metiéndose en callejones sin
 // salida o dudando hasta que la bomba estallaba.
-function escapeRoute(p, threats, deadline, cfg, sx, sy) {
+function escapeRoute(p, threats, deadline, cfg, sx, sy, enemy, preferFar) {
   const mt = TILE / (p.speed * 60);          // segundos por casilla
   const maxD = Math.floor((deadline - mt * 0.6) / mt);
   if (maxD < 1) return null;
@@ -645,19 +645,32 @@ function escapeRoute(p, threats, deadline, cfg, sx, sy) {
   const start = (sy === undefined ? p.gy : sy) * COLS + (sx === undefined ? p.gx : sx);
   dist[start] = 0;
   const q = [start];
+  // Entre todas las casillas seguras alcanzables, quedarse con la que más
+  // aleja del rival (y, a igualdad, la más cercana). Elegir la primera del
+  // BFS podía mandar a la IA a huir justo hacia el rival, que le cortaba la
+  // salida con otra bomba.
+  const farStart = enemy
+    ? Math.abs(((sx === undefined ? p.gx : sx)) - enemy.gx) +
+      Math.abs(((sy === undefined ? p.gy : sy)) - enemy.gy)
+    : 0;
+  let best = -1, bestScore = -Infinity;
   for (let h = 0; h < q.length; h++) {
     const cell = q[h], x = cell % COLS, y = (cell / COLS) | 0, d = dist[cell];
     if (d > 0 && !threats[cell]) {
-      const route = [];
-      for (let c = cell; c !== start; c = prev[c]) route.push(c);
-      route.reverse();
-      return { route, arrive: d * mt };
+      const far = preferFar && enemy ? Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) : 0;
+      // No hace falta cruzar el mapa: basta con no acercarse al rival. Entre
+      // las metas que no se le acercan, la más próxima (huida corta).
+      const score = (preferFar && far >= farStart ? 1000 : 0) - d;
+      if (score > bestScore) { bestScore = score; best = cell; }
     }
     if (d >= maxD) continue;
     const t0 = d * mt, t1 = t0 + Math.max(mt * 1.5, 1.0);
     for (const [dx, dy] of DIRS) {
       const nx = x + dx, ny = y + dy;
       if (!passable(nx, ny, p)) continue;
+      // No se planifica la huida pasando por la casilla del rival: acababa
+      // corriendo hacia él y comiéndose su bomba.
+      if (enemy && nx === enemy.gx && ny === enemy.gy) continue;
       const k = ny * COLS + nx;
       if (dist[k] !== -1) continue;
       if (!safeDuring(threats, nx, ny, t0, t1, cfg.margin)) continue;
@@ -666,7 +679,32 @@ function escapeRoute(p, threats, deadline, cfg, sx, sy) {
       q.push(k);
     }
   }
-  return null;
+  if (best < 0) return null;
+  const route = [];
+  for (let c = best; c !== start; c = prev[c]) route.push(c);
+  route.reverse();
+  return { route, arrive: dist[best] * mt };
+}
+
+// ¿Sobrevive la huida si el rival pone una bomba? Simula una bomba en su
+// casilla y en las de al lado (puede dar un paso y plantarla). Si alguna de
+// esas bombas deja la huida sin salida, plantar ahí es un suicidio lento: el
+// rival corta el único pasillo mientras la mecha corre. Devuelve true si hay
+// salida en todos los casos.
+function routeSurvivesRival(p, enemy, cfg) {
+  const spots = [[enemy.gx, enemy.gy]];
+  for (const [dx, dy] of DIRS) spots.push([enemy.gx + dx, enemy.gy + dy]);
+  for (const [bx, by] of spots) {
+    if (bx < 0 || by < 0 || bx >= COLS || by >= ROWS) continue;
+    if (tiles[by][bx] !== EMPTY) continue;
+    if (bx === p.gx && by === p.gy) continue;
+    if (bombs.some(b => b.gx === bx && b.gy === by)) continue;   // ya hay bomba
+    const rb = { gx: bx, gy: by, fire: enemy.fire, fuse: FUSE_TIME, owner: enemy };
+    const th = buildThreats(rb);
+    const dl = timeToLethal(th, p.gx, p.gy) - 0.1;
+    if (!escapeRoute(p, th, dl, cfg, undefined, undefined, enemy)) return false;
+  }
+  return true;
 }
 
 // Sigue la ruta comprometida paso a paso. Devuelve true si sigue en marcha.
@@ -679,6 +717,9 @@ function followRoute(p, ai, threats, dt, cfg) {
     // La ruta puede haberse invalidado (bomba nueva, bloque destruido...).
     if (!passable(gx, gy, p) || !safeDuring(threats, gx, gy, 0, mt * 2, cfg.margin)) {
       ai.route = null;
+      // Aviso a updateAI: la ruta se cortó, hay que huir ya. Antes se volvía
+      // a cazar estando dentro del radio de la propia bomba y moría.
+      ai.routeBlocked = true;
       return false;
     }
     if (Math.abs(tx - p.x) <= 2.5 && Math.abs(ty - p.y) <= 2.5) {
@@ -693,27 +734,44 @@ function followRoute(p, ai, threats, dt, cfg) {
   return false;
 }
 
+function clearStep(p) {
+  p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; p.ai.stepTo = null;
+}
+
 function stepAI(p, dir, dt, threats) {
   if (!dir) return;
-  const [nx, ny] = neighborCoords(p, dir);
-  if (!passable(nx, ny, p)) { p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; return; }
+  const ai = p.ai;
+  // La casilla destino se fija al empezar el paso y NO se recalcula con
+  // p.gx/p.gy cada frame. p.gx cambia al cruzar el borde, así que recalcular
+  // hacía que el "destino" saltara a la casilla siguiente (a veces una pared):
+  // la IA se paraba en el borde, replanificaba y volvía, oscilando.
+  let nx, ny;
+  if (ai.stepTo) { nx = ai.stepTo[0]; ny = ai.stepTo[1]; }
+  else {
+    [nx, ny] = neighborCoords(p, dir);
+    if (!passable(nx, ny, p)) { clearStep(p); return; }
+    ai.stepTo = [nx, ny];
+  }
+  const tx = nx * TILE + TILE / 2, ty = ny * TILE + TILE / 2;
+  if (!passable(nx, ny, p)) { clearStep(p); return; }
+  const dx = tx - p.x, dy = ty - p.y;
+  // ¿Ya está en el centro? Paso terminado: replanificar.
+  if (Math.abs(dx) <= 2.5 && Math.abs(dy) <= 2.5) { clearStep(p); return; }
   // Revalidar el destino con las mechas ACTUALES: un plan calculado hace
   // 0,3 s puede llevar justo a una casilla que estalla al llegar.
-  const tx = nx * TILE + TILE / 2, ty = ny * TILE + TILE / 2;
-  const tMove = Math.max(0.05, Math.hypot(tx - p.x, ty - p.y) / (p.speed * 60));
+  const tMove = Math.max(0.05, Math.hypot(dx, dy) / (p.speed * 60));
   if (!safeDuring(threats, nx, ny, 0, tMove * 2, 0.03)) {
-    p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; return;
+    // La casilla destino aún arde (o va a arder al llegar): en caza, esperar
+    // quieto a que se despeje. Antes se borraba el plan cada frame y la IA
+    // oscilaba en el borde sin avanzar. Huyendo sí se replanifica al momento.
+    if (ai.mode === 'flee') clearStep(p);
+    return;
   }
-  if (dir === 'up') movePlayer(p, 0, -1, dt);
-  else if (dir === 'down') movePlayer(p, 0, 1, dt);
-  else if (dir === 'left') movePlayer(p, -1, 0, dt);
-  else movePlayer(p, 1, 0, dt);
-  // Avanza hasta el CENTRO de la casilla destino antes de replanificar. Si se
-  // corta al cruzar el borde, la IA queda a caballo entre dos casillas y el
-  // planificador oscila izquierda/derecha sin avanzar.
-  if (Math.abs(p.x - tx) < 3 && Math.abs(p.y - ty) < 3) {
-    p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0;
-  }
+  // Avanzar hacia el centro de la casilla fijada (puede requerir corregir en
+  // el otro eje si el paso empezó descentrado).
+  if (Math.abs(dx) > Math.abs(dy)) movePlayer(p, Math.sign(dx), 0, dt);
+  else movePlayer(p, 0, Math.sign(dy), dt);
+  if (Math.abs(tx - p.x) <= 2.5 && Math.abs(ty - p.y) <= 2.5) clearStep(p);
 }
 
 function updateAI(p, enemy, dt) {
@@ -727,7 +785,12 @@ function updateAI(p, enemy, dt) {
   // Sólo se huye cuando el fuego llega de verdad: forzar la huida con
   // cualquier bomba propia hacía que la IA entrara y saliera del radio de su
   // propia bomba (tira y afloja) hasta quedarse sin tiempo.
-  const mustFlee = tLethal <= cfg.fleeWindow;
+  // Excepción: si la ruta de escape comprometida se cortó (p. ej. el rival
+  // pone una bomba en la salida) y la casilla actual está amenazada, hay que
+  // huir en el acto aunque la mecha aún quede lejos.
+  const routeBlocked = p.ai.routeBlocked;
+  p.ai.routeBlocked = false;
+  const mustFlee = tLethal <= cfg.fleeWindow || (routeBlocked && tLethal < Infinity);
 
   // Detector de atascos: si no avanza, elige una dirección libre al azar.
   ai.stuckT -= dt;
@@ -742,13 +805,16 @@ function updateAI(p, enemy, dt) {
 
   if (mustFlee) {
     ai.mode = 'flee';
+    ai.target = null;
+    ai.stepTo = null;
     // Seguir la ruta ya comprometida (sin replanificar a mitad de camino:
     // replanificar cada 0,1 s hacía que la IA dudara y muriera).
     if (ai.route && followRoute(p, ai, threats, dt, cfg)) return;
     ai.dir = null;
+    ai.stepTo = null;
     if (ai.think <= 0 || !ai.fleeDir) {
       ai.think = 0.10;
-      const esc = escapeRoute(p, threats, tLethal, cfg);
+      const esc = escapeRoute(p, threats, tLethal, cfg, undefined, undefined, enemy, true);
       if (esc) {
         ai.fleeDir = null;
         ai.route = esc.route;
@@ -782,11 +848,14 @@ function updateAI(p, enemy, dt) {
     // que se puntuó la casilla) y ruta de escape completa comprometida.
     const probeBomb = { gx: p.gx, gy: p.gy, fire: p.fire, fuse: FUSE_TIME, owner: p };
     const probe = buildThreats(probeBomb);
-    const esc = escapeRoute(p, probe, timeToLethal(probe, p.gx, p.gy) - 0.1, cfg);
+    const esc = escapeRoute(p, probe, timeToLethal(probe, p.gx, p.gy) - 0.1, cfg, undefined, undefined, enemy, true);
     if (!esc) continue;
+    if (!routeSurvivesRival(p, enemy, cfg)) continue;
     if (!placeBomb(p)) continue;
     ai.dir = null;
     ai.fleeDir = null;
+    ai.target = null;
+    ai.stepTo = null;
     ai.route = esc.route;
     ai.mode = 'flee';
     followRoute(p, ai, probe, dt, cfg);
@@ -794,11 +863,32 @@ function updateAI(p, enemy, dt) {
   }
 
   // 2) Acercarse a una casilla desde la que bombardear.
+  //    El destino se mantiene hasta llegar (o dejar de ser alcanzable). Antes
+  //    se reelegía cada 0,1-0,3 s y, con dos casillas vecinas de puntuación
+  //    parecida, la IA iba y volvía entre ellas sin decidirse.
+  if (ai.target && ai.target[0] === p.gx && ai.target[1] === p.gy) ai.target = null;
+  if (ai.target) {
+    const [tx2, ty2] = ai.target;
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === tx2 && y === ty2, threats, cfg, cfg.horizon);
+    if (plan) {
+      if (plan.first) {
+        ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
+        stepAI(p, ai.dir, dt, threats);
+      }
+      // plan sin primer paso = toca esperar aquí (el planificador ya lo tuvo
+      // en cuenta); no cambiar de destino.
+      return;
+    }
+    ai.target = null;
+  }
   for (const s of spots) {
     const plan = planPath(p, p.gx, p.gy, (x, y) => x === s.x && y === s.y, threats, cfg, cfg.horizon);
-    if (plan && plan.first) {
-      ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
-      stepAI(p, ai.dir, dt, threats);
+    if (plan) {
+      ai.target = [s.x, s.y];
+      if (plan.first) {
+        ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
+        stepAI(p, ai.dir, dt, threats);
+      }
       return;
     }
   }
@@ -809,10 +899,13 @@ function updateAI(p, enemy, dt) {
     if (pu.arrive <= 0.6) { ai.dir = pu.first; stepAI(p, ai.dir, dt, threats); return; }
   }
 
-  // 4) Acercarse al rival para tener línea de tiro.
-  const close = planPath(p, p.gx, p.gy,
+  // 4) Acercarse al rival para tener línea de tiro (sólo si aún no está en
+  //    rango: si ya lo está, el objetivo laxo se cumplía en ambas casillas
+  //    vecinas y la IA oscilaba entre ellas).
+  const dEnemy = Math.abs(p.gx - enemy.gx) + Math.abs(p.gy - enemy.gy);
+  const close = dEnemy > 2 ? planPath(p, p.gx, p.gy,
     (x, y) => Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) <= 2,
-    threats, cfg, cfg.horizon);
+    threats, cfg, cfg.horizon) : null;
   if (close && close.first) {
     ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || close.first) : close.first;
     stepAI(p, ai.dir, dt, threats);

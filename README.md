@@ -60,7 +60,10 @@ bomberman/
 
 - Render en Canvas 2D con tiles de 48 px (lienzo 616×528), píxel-art dibujado por código.
 - IA con **mapa de amenazas en tiempo**: cada bomba aporta un intervalo letal `[mecha, mecha + 0,55 s]` a las casillas de su radio (incluidas cadenas). Sobre ese mapa un planificador BFS tiempo-expandido busca rutas que llegan antes de que arda o esperan a que se apague.
-- Antes de plantar, la IA puntúa cada casilla: daño al rival, trampa (dejarlo sin salida), bloques rotos y cercanía. Solo coloca la bomba si existe una **ruta de escape completa** hasta una casilla que no vuelva a arder, con tiempo de sobra antes de la mecha; luego sigue esa ruta sin replanificar a mitad de camino (evita dudar y morir en el callejón).
+- Antes de plantar, la IA puntúa cada casilla: daño al rival, trampa (dejarlo sin salida), bloques rotos y cercanía. Solo coloca la bomba si existe una **ruta de escape completa** hasta una casilla que no vuelva a arder, con tiempo de sobra antes de la mecha; luego sigue esa ruta sin replanificar a mitad de camino.
+- La huida evita pasar por la casilla del rival y, si hay varias salidas, prefiere la que no se le acerque. Además se comprueba que la salida siga existiendo aunque el rival plante una bomba en su casilla o en las de al lado: si solo hay un pasillo, no se planta ahí.
+- Si una ruta comprometida se corta (el rival pone una bomba en la salida), la IA vuelve a huir en el acto aunque la mecha aún quede lejos; antes se ponía a cazar dentro del radio de su propia bomba.
+- Cada paso se termina hasta el **centro de la casilla destino** antes de replanificar. Así no oscila izquierda/derecha en el borde de dos casillas (el `gx` de la casilla cambiaba cada frame) y, si la casilla aún arde, espera quieta a que se despeje.
 - Tres niveles de dificultad ajustan tiempo de reacción, margen de seguridad, horizonte de búsqueda y tasa de errores.
 - Sin imágenes ni audio externos: todo procedural.
 # bomberman
