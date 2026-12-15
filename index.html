@@ -4,18 +4,66 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Bomberman · Tú vs IA</title>
-<link rel="stylesheet" href="styles.css">
-
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: linear-gradient(180deg, #141021 0%, #1d1430 100%);
+    color: #f2ede4; font-family: "Segoe UI", system-ui, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 18px 12px 28px;
+  }
+  h1 { font-size: 28px; letter-spacing: 1px; margin-bottom: 4px; }
+  h1 .fire { color: #ffb340; }
+  .sub { color: #b8add6; font-size: 14px; margin-bottom: 12px; text-align: center; }
+  #hud {
+    display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center;
+    margin-bottom: 12px; font-size: 15px;
+  }
+  .chip { background: #2a1f45; border: 1px solid #4a3673; border-radius: 999px; padding: 6px 14px; white-space: nowrap; }
+  #aiLevel { background: transparent; border: none; color: #ffd166; font: inherit; font-weight: 700; cursor: pointer; }
+  #aiLevel option { background: #2a1f45; color: #f2ede4; }
+  .chip b.blue { color: #5eb1ff; } .chip b.red { color: #ff6b5e; }
+  #msg { min-height: 24px; font-size: 17px; font-weight: 600; color: #ffd166; margin-bottom: 8px; text-align: center; }
+  canvas {
+    background: #241a3d; border: 3px solid #4a3673; border-radius: 8px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.5); max-width: 96vw; height: auto;
+    image-rendering: pixelated;
+  }
+  .controls {
+    margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center;
+  }
+  button {
+    background: #ffb340; color: #241a05; border: none; border-radius: 8px;
+    font-size: 15px; font-weight: 700; padding: 10px 18px; cursor: pointer;
+  }
+  button.secondary { background: #2a1f45; color: #f2ede4; border: 1px solid #4a3673; }
+  button:hover { filter: brightness(1.1); }
+  .help { margin-top: 14px; max-width: 640px; font-size: 13.5px; line-height: 1.6; color: #cfc6ea; text-align: center; }
+  .help kbd { background: #2a1f45; border: 1px solid #4a3673; border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; font-family: inherit; }
+  .pad { display: none; margin-top: 14px; gap: 8px; align-items: center; }
+  @media (pointer: coarse) { .pad { display: flex; } }
+  .pad button { width: 58px; height: 58px; font-size: 20px; background: #2a1f45; color: #f2ede4; border: 1px solid #4a3673; }
+  .pad .bombbtn { background: #e4572e; color: #fff; width: auto; padding: 0 18px; }
+</style>
 </head>
 <body>
   <h1>💣 BOMBER<span class="fire">MAN</span></h1>
   <p class="sub">Tú (azul) vs la IA (rojo) · Gana quien se lleve 3 rondas</p>
 
   <div id="hud">
-    <span class="chip">🔵 Tú: <b class="blue" id="score1">0</b></span>
+    <span class="chip">🔵 <span id="label1">Tú</span>: <b class="blue" id="score1">0</b></span>
+    <span class="chip" id="stats1" title="Tus mejoras: bombas que puedes colocar a la vez · alcance del fuego · velocidad (casillas/s)">🔵 💣 <b id="bombs1">1</b> · 🔥 <b id="fire1">2</b> · ⚡ <b id="speed1">3.8</b></span>
     <span class="chip">Ronda <b id="roundNum">1</b></span>
-    <span class="chip">🔴 IA: <b class="red" id="score2">0</b></span>
+    <span class="chip">🔴 <span id="label2">IA</span>: <b class="red" id="score2">0</b></span>
+    <span class="chip" id="stats2" style="display:none" title="Jugador 2: bombas que puede colocar a la vez · alcance del fuego · velocidad (casillas/s)">🔴 💣 <b id="bombs2">1</b> · 🔥 <b id="fire2">2</b> · ⚡ <b id="speed2">3.8</b></span>
     <span class="chip">⏱ <b id="timer">180</b>s</span>
+    <span class="chip">🤖 IA:
+      <select id="aiLevel" title="Dificultad de la IA">
+        <option value="facil">Fácil</option>
+        <option value="normal" selected>Normal</option>
+        <option value="dificil">Difícil</option>
+      </select>
+    </span>
   </div>
   <div id="msg">Pulsa <b>¡A jugar!</b> para empezar. ¡No te quedes en la explosión!</div>
 
@@ -42,6 +90,1241 @@
     💥 Rompe los bloques marrones para encontrar power-ups: <b>F</b> = más fuego, <b>B</b> = más bombas, <b>V</b> = más velocidad.
     Las bombas explotan en cadena si otra explosión las toca. ¡Buena suerte!
   </p>
-<script src="game.js"></script>
+
+<script>
+"use strict";
+// ============ Constantes ============
+const COLS = 13, ROWS = 11, TILE = 48;
+const W = COLS * TILE, H = ROWS * TILE;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const EMPTY = 0, WALL = 1, BLOCK = 2;
+const FUSE_TIME = 2.2;        // segundos de mecha de una bomba
+const BLAST_LIFE = 0.55;      // segundos que dura el fuego de una explosión
+
+// ============ Estado ============
+let tiles, bombs, explosions, powerups, players, particles;
+let state = 'menu';            // menu | playing | roundEnd | matchEnd
+let round = 1, score = [0, 0];
+let timer = 180, lastTime = 0, acc = 0;
+let mode2P = false;            // false = vs IA, true = 2P local
+let msgUntil = 0;
+
+const keys = {};
+addEventListener('keydown', e => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  keys[e.key.toLowerCase()] = true;
+  keys[e.key] = true; // flechas / Enter mantienen su forma
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; keys[e.key] = false; });
+
+// ============ Sonido (WebAudio, sin archivos) ============
+// Los navegadores exigen un gesto del usuario antes de sonar: el
+// AudioContext se crea/reanuda en el primer clic/tecla.
+let audioCtx = null, soundOn = true;
+function ensureAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) { /* sin audio: el juego sigue */ }
+}
+function tone(freq, t0, dur, type, vol, slideTo) {
+  if (!soundOn || !audioCtx) return;
+  const t = audioCtx.currentTime + t0;
+  const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+  osc.type = type; osc.frequency.setValueAtTime(freq, t);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(g); g.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t + dur + 0.02);
+}
+function noiseBurst(t0, dur, vol, freq) {
+  if (!soundOn || !audioCtx) return;
+  const t = audioCtx.currentTime + t0;
+  const len = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const filt = audioCtx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = freq;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filt); filt.connect(g); g.connect(audioCtx.destination);
+  src.start(t);
+}
+const SFX = {
+  place()  { tone(180, 0, 0.12, 'square', 0.12, 90); },
+  boom()   { noiseBurst(0, 0.45, 0.5, 900); tone(90, 0, 0.35, 'sine', 0.4, 40); },
+  power()  { tone(520, 0, 0.09, 'square', 0.14); tone(780, 0.08, 0.09, 'square', 0.14); tone(1040, 0.16, 0.14, 'square', 0.14); },
+  pickup() { tone(660, 0, 0.08, 'triangle', 0.18); tone(990, 0.07, 0.12, 'triangle', 0.18); },
+  die()    { tone(400, 0, 0.5, 'sawtooth', 0.18, 60); noiseBurst(0, 0.3, 0.25, 1200); },
+  win()    { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.13, 0.18, 'square', 0.16)); },
+  lose()   { [392, 330, 262, 196].forEach((f, i) => tone(f, i * 0.15, 0.2, 'triangle', 0.18)); },
+};
+addEventListener('pointerdown', ensureAudio);
+addEventListener('keydown', ensureAudio);
+document.getElementById('soundBtn').addEventListener('click', e => {
+  soundOn = !soundOn;
+  e.target.textContent = soundOn ? '🔊' : '🔇';
+  if (soundOn) { ensureAudio(); SFX.pickup(); }
+});
+
+// ============ Jugadores ============
+function makePlayer(startGX, startGY, color, dark, isAI) {
+  const x = startGX * TILE + TILE/2, y = startGY * TILE + TILE/2;
+  return {
+    gx: startGX, gy: startGY, x, y,
+    r: 15, speed: isAI ? 3.3 : 3.0, fire: 2, maxBombs: 1, activeBombs: 0,
+    color, dark, isAI, alive: true, spawnShield: 1.2,
+    prevX: x, prevY: y,
+    // Estado de la IA: dirección actual, dirección de huida, temporizador de
+    // decisión y detector de atascos. La planificación vive en updateAI().
+    ai: { dir: null, fleeDir: null, route: null, target: null, stepTo: null, routeBlocked: false, think: 0, mode: 'hunt', stuckT: 0.5, chkX: x, chkY: y },
+    animT: Math.random() * 10
+  };
+}
+
+// ============ Mapa ============
+function buildMap() {
+  tiles = [];
+  for (let y = 0; y < ROWS; y++) {
+    const row = [];
+    for (let x = 0; x < COLS; x++) {
+      let t = EMPTY;
+      if (x === 0 || y === 0 || x === COLS-1 || y === ROWS-1) t = WALL;
+      else if (x % 2 === 0 && y % 2 === 0) t = WALL;
+      else {
+        const nearSpawn = (x <= 2 && y <= 2) || (x >= COLS-3 && y <= 2) ||
+                          (x <= 2 && y >= ROWS-3) || (x >= COLS-3 && y >= ROWS-3);
+        if (!nearSpawn && Math.random() < 0.72) t = BLOCK;
+      }
+      row.push(t);
+    }
+    tiles.push(row);
+  }
+  // esquinas de spawn siempre despejadas
+  [[1,1],[2,1],[1,2],[2,2],[COLS-2,1],[COLS-3,1],[COLS-2,2],[COLS-3,2]].forEach(([x,y]) => tiles[y][x] = EMPTY);
+}
+
+// ============ Bombas y explosiones ============
+function placeBomb(p) {
+  if (!p.alive || p.activeBombs >= p.maxBombs) return false;
+  const gx = Math.floor(p.x / TILE), gy = Math.floor(p.y / TILE);
+  if (bombs.some(b => b.gx === gx && b.gy === gy)) return false;
+  bombs.push({ gx, gy, x: gx*TILE + TILE/2, y: gy*TILE + TILE/2,
+               fuse: FUSE_TIME, fire: p.fire, owner: p, ghost: true });
+  p.activeBombs++;
+  SFX.place();
+  return true;
+}
+
+function explodeBomb(b, time) {
+  SFX.boom();
+  const cells = [{ gx: b.gx, gy: b.gy }];
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+  for (const [dx, dy] of dirs) {
+    for (let i = 1; i <= b.fire; i++) {
+      const nx = b.gx + dx*i, ny = b.gy + dy*i;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
+      const t = tiles[ny][nx];
+      if (t === WALL) break;
+      cells.push({ gx: nx, gy: ny });
+      if (t === BLOCK) { destroyBlock(nx, ny); break; }
+    }
+  }
+  for (const c of cells) {
+    explosions.push({ gx: c.gx, gy: c.gy, t: BLAST_LIFE, max: BLAST_LIFE });
+    // reacción en cadena
+    const chain = bombs.find(o => o !== b && o.gx === c.gx && o.gy === c.gy && o.fuse > 0.05);
+    if (chain) chain.fuse = Math.min(chain.fuse, 0.08);
+    // power-up destruido si la explosión lo toca — EXCEPTO los recién
+    // revelados por ESTA explosión (t<0.05): antes, el bucle destruía en
+    // el mismo frame al power-up que destroyBlock acababa de crear en la
+    // casilla del bloque rompido, y nadie veía nunca ninguno (bug
+    // confirmado: el test llamaba destroyBlock() a secas, sin pasar por
+    // explodeBomb(), y el spawn parecía correcto al 55%).
+    const pu = powerups.find(p => p.gx === c.gx && p.gy === c.gy);
+    if (pu && pu.t >= 0.05) pu.dead = true;
+  }
+  powerups = powerups.filter(p => !p.dead);
+  // partículas
+  for (let i = 0; i < 16; i++) {
+    particles.push({ x: b.x, y: b.y,
+      vx: (Math.random()-0.5)*260, vy: (Math.random()-0.5)*260,
+      t: 0.45 + Math.random()*0.25, life: 0.7,
+      color: ['#ffd166','#ff8c42','#e4572e'][i % 3], r: 3 + Math.random()*4 });
+  }
+}
+
+function destroyBlock(gx, gy) {
+  tiles[gy][gx] = EMPTY;
+  // 55% de que un bloque esconda power-up (antes era solo ~40% y aun así
+  // se sentía escaso: ahora sale bastante más seguido).
+  if (Math.random() >= 0.55) return;
+  const kinds = ['F', 'B', 'V'];
+  const kind = kinds[Math.floor(Math.random() * kinds.length)];
+  powerups.push({ gx, gy, kind, t: 0 });
+  SFX.power(); // ¡ha salido un power-up!
+}
+
+// ============ Movimiento y colisiones ============
+function isBlockedAt(px, py, p) {
+  // esquinas del cuerpo
+  const pts = [[px-p.r, py-p.r],[px+p.r, py-p.r],[px-p.r, py+p.r],[px+p.r, py+p.r]];
+  for (const [cx, cy] of pts) {
+    const gx = Math.floor(cx / TILE), gy = Math.floor(cy / TILE);
+    if (gx < 0 || gy < 0 || gx >= COLS || gy >= ROWS) return true;
+    if (tiles[gy][gx] !== EMPTY) return true;
+    const bomb = bombs.find(b => b.gx === gx && b.gy === gy);
+    if (bomb) {
+      if (bomb.owner === p && bomb.ghost) {
+        // Fantasma mientras el CUERPO del dueño siga pisando la casilla:
+        // puede salir en cualquier dirección (también corregir una
+        // alineación hacia el centro). En cuanto nadie pisa la casilla,
+        // update() la vuelve sólida: ya no se puede reentrar, pero nadie
+        // puede quedar atrapado dentro porque la solidificación exige
+        // que el cuerpo haya abandonado la casilla.
+        if (bodyOverlapsTile(p, gx, gy)) continue;
+      }
+      // Si el CENTRO del jugador ya está fuera de la casilla de la bomba y
+      // el movimiento lo aleja de ella, dejar pasar: solo es la esquina
+      // trasera la que aún roza la bomba. Sin esto, una bomba rival que
+      // aparece junto al cuerpo deja al jugador pegado al borde para
+      // siempre (cada intento de salir seguía tocando la casilla).
+      const bcx = gx * TILE + TILE / 2, bcy = gy * TILE + TILE / 2;
+      // Si el centro ya está DENTRO de la casilla de la bomba, cualquier
+      // movimiento vale para salir de ella (te la han puesto debajo); si no,
+      // solo se permite alejarse. Nunca se permite entrar en una bomba.
+      if ((p.gx === gx && p.gy === gy) ||
+          (px - bcx) ** 2 + (py - bcy) ** 2 > (p.x - bcx) ** 2 + (p.y - bcy) ** 2) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function bodyOverlapsTile(p, gx, gy) {
+  return p.x + p.r > gx*TILE && p.x - p.r < (gx+1)*TILE &&
+         p.y + p.r > gy*TILE && p.y - p.r < (gy+1)*TILE;
+}
+
+function movePlayer(p, dx, dy, dt) {
+  if (!p.alive) return;
+  p.prevX = p.x; p.prevY = p.y;
+  const sp = p.speed * dt * 60;
+  let mx = dx * sp, my = dy * sp;
+  // alineación suave con el centro de la casilla para giros de 90°
+  // SOLO si esa alineación no es bloqueada: antes, al intentar bajar,
+  // el "snap" lateral empujaba contra una esquina sólida y el eje Y
+  // también quedaba bloqueado → la IA "huía" quedándose quieta y
+  // explotaba en su propia bomba a los ~1,9 s de plantarla.
+  const cx = Math.floor(p.x / TILE)*TILE + TILE/2;
+  const cy = Math.floor(p.y / TILE)*TILE + TILE/2;
+  if (dx !== 0 && dy === 0) {
+    const snap = (cy - p.y) * 0.6;
+    if (Math.abs(snap) > 0 && !isBlockedAt(p.x, p.y + snap, p)) my = snap;
+  }
+  if (dy !== 0 && dx === 0) {
+    const snap = (cx - p.x) * 0.6;
+    if (Math.abs(snap) > 0 && !isBlockedAt(p.x + snap, p.y, p)) mx = snap;
+  }
+  // Intentar eje principal primero; si está bloqueado, intentar el otro
+  // (deslizamiento junto a esquinas): antes un eje bloqueado anulaba el otro.
+  const horiz = dx !== 0;
+  const firstOk = horiz ? !isBlockedAt(p.x + mx, p.y, p) : !isBlockedAt(p.x, p.y + my, p);
+  if (horiz) {
+    if (firstOk) p.x += mx;
+    if (my !== 0 && !isBlockedAt(p.x, p.y + my, p)) p.y += my;
+  } else {
+    if (firstOk) p.y += my;
+    if (mx !== 0 && !isBlockedAt(p.x + mx, p.y, p)) p.x += mx;
+  }
+  p.x = Math.max(p.r, Math.min(W - p.r, p.x));
+  p.y = Math.max(p.r, Math.min(H - p.r, p.y));
+  p.gx = Math.floor(p.x / TILE); p.gy = Math.floor(p.y / TILE);
+}
+
+function inExplosion(px, py) {
+  // Por CENTRO del jugador, no por píxel de "posición": el cuerpo ocupa
+  // r=15 px, así que estar "a 2 px del borde" de una casilla en llamas
+  // ya es estar dentro del fuego. Usar solo floor(px/TILE) dejaba vivas
+  // a medias: la IA moría con px a 2 px de la casilla explosiva.
+  const gx = Math.floor(px / TILE), gy = Math.floor(py / TILE);
+  return explosions.some(e => e.gx === gx && e.gy === gy);
+}
+
+// ============ IA ============
+// La IA planifica en TIEMPO, no en "peligro sí/no". Cada bomba aporta un
+// intervalo letal [mecha, mecha + BLAST_LIFE] a las casillas de su radio, y
+// el planificador busca rutas que lleguen ANTES de que arda o DESPUÉS de que
+// se apague. Así puede cruzar un radio justo a tiempo, esperar a que el fuego
+// termine y calcular escapes reales antes de plantar.
+// Además puntúa cada posible bomba: ¿alcanza al rival?, ¿lo deja sin salida?,
+// ¿rompe bloques?, ¿me deja una salida segura?
+const CHAIN_DELAY = 0.08;   // retardo de la reacción en cadena (explodeBomb)
+const AI_STEP = 0.1;        // resolución temporal del planificador (s)
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+const AI_LEVELS = {
+  facil:   { think: 0.55, margin: 0.20, horizon: 2.8, range: 6,  safeWindow: 0.9, fleeWindow: 1.7, mistake: 0.22, predict: false, bombScore: 30 },
+  normal:  { think: 0.30, margin: 0.10, horizon: 3.8, range: 8,  safeWindow: 1.1, fleeWindow: 1.4, mistake: 0.07, predict: true,  bombScore: 20 },
+  dificil: { think: 0.16, margin: 0.08, horizon: 4.6, range: 10, safeWindow: 1.2, fleeWindow: 1.2, mistake: 0,    predict: true,  bombScore: 16 },
+};
+let aiLevel = 'normal';
+const aiCfg = () => AI_LEVELS[aiLevel] || AI_LEVELS.normal;
+
+// Casilla transitable: vacía y sin bomba (los power-ups no bloquean). La
+// bomba fantasma del propio jugador SÍ es pisable: es la que acaba de poner
+// y de la que puede salir en cualquier dirección.
+function passable(gx, gy, who) {
+  if (gx < 0 || gy < 0 || gx >= COLS || gy >= ROWS) return false;
+  if (tiles[gy][gx] !== EMPTY) return false;
+  if (bombs.some(b => b.gx === gx && b.gy === gy && !(who && b.owner === who && b.ghost))) return false;
+  return true;
+}
+
+// Casillas que cubre una bomba (incluye la suya). Un muro o un bloque cortan
+// el fuego, pero el bloque en sí también arde (igual que explodeBomb).
+function blastCells(gx, gy, fire) {
+  const out = [{ gx, gy }];
+  for (const [dx, dy] of DIRS) {
+    for (let i = 1; i <= fire; i++) {
+      const nx = gx + dx * i, ny = gy + dy * i;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) break;
+      out.push({ gx: nx, gy: ny });
+      if (tiles[ny][nx] !== EMPTY) break;
+    }
+  }
+  return out;
+}
+
+// Intervalos letales por casilla (índice y*COLS+x). `extra` simula una bomba
+// hipotética sin colocarla. Incluye el fuego activo y las cadenas.
+function buildThreats(extra) {
+  const threats = new Array(COLS * ROWS);
+  const add = (x, y, s, e) => {
+    const i = y * COLS + x;
+    (threats[i] || (threats[i] = [])).push({ s, e });
+  };
+  for (const e of explosions) add(e.gx, e.gy, 0, Math.max(0, e.t));
+
+  const bs = extra ? bombs.concat([extra]) : bombs.slice();
+  if (!bs.length) return threats;
+
+  const fuses = new Map(bs.map(b => [b, b.fuse]));
+  const blasts = new Map(bs.map(b => [b, blastCells(b.gx, b.gy, b.fire)]));
+  // Una bomba alcanzada por otra estalla 0,08 s después; esa puede encadenar.
+  for (let iter = 0; iter <= bs.length; iter++) {
+    for (const b of bs) {
+      const t = fuses.get(b);
+      for (const c of blasts.get(b)) {
+        for (const o of bs) {
+          if (o === b || o.gx !== c.gx || o.gy !== c.gy) continue;
+          const nt = Math.min(fuses.get(o), t + CHAIN_DELAY);
+          if (nt < fuses.get(o) - 1e-6) fuses.set(o, nt);
+        }
+      }
+    }
+  }
+  for (const b of bs) {
+    const t = fuses.get(b);
+    for (const c of blasts.get(b)) add(c.gx, c.gy, t, t + BLAST_LIFE);
+  }
+  return threats;
+}
+
+// ¿Está la casilla libre de fuego durante [t0, t1]? `margin` da colchón para
+// no rozar la explosión por un frame.
+function safeDuring(threats, x, y, t0, t1, margin) {
+  const list = threats[y * COLS + x];
+  if (!list) return true;
+  for (const iv of list) if (t0 <= iv.e + margin && t1 >= iv.s - margin) return false;
+  return true;
+}
+function timeToLethal(threats, x, y) {
+  const list = threats[y * COLS + x];
+  if (!list) return Infinity;
+  let t = Infinity;
+  for (const iv of list) if (iv.s < t) t = iv.s;
+  return t;
+}
+
+// Planificador tiempo-expandido: BFS por capas de 0,1 s. Cada estado es
+// (casilla, instante), así que puede esperar a que el fuego se apague. Exige
+// que la casilla de destino no arda durante el trayecto. Devuelve el PRIMER
+// paso y el instante de llegada, o null si no hay ruta segura en `maxT`.
+function planPath(p, sx, sy, isGoal, threats, cfg, maxT) {
+  const N = COLS * ROWS;
+  const moveTicks = Math.max(1, Math.ceil((TILE / (p.speed * 60)) / AI_STEP));
+  const maxTicks = Math.max(moveTicks, Math.round(maxT / AI_STEP));
+  const layers = Array.from({ length: maxTicks + 1 }, () => []);
+  const seen = new Uint8Array(N * (maxTicks + 1));
+  const start = sy * COLS + sx;
+  layers[0].push({ cell: start, first: null });
+  seen[start] = 1;
+
+  for (let t = 0; t <= maxTicks; t++) {
+    for (const st of layers[t]) {
+      const x = st.cell % COLS, y = (st.cell / COLS) | 0;
+      const now = t * AI_STEP;
+      if (t > 0 && isGoal(x, y, now)) return { first: st.first, arrive: now, x, y };
+
+      // esperar
+      const tw = (t + 1) * AI_STEP;
+      if (t + 1 <= maxTicks && !seen[(t + 1) * N + st.cell] &&
+          safeDuring(threats, x, y, now, tw, cfg.margin)) {
+        seen[(t + 1) * N + st.cell] = 1;
+        layers[t + 1].push({ cell: st.cell, first: st.first });
+      }
+      // avanzar una casilla
+      const t2 = t + moveTicks;
+      if (t2 > maxTicks) continue;
+      const arrive = t2 * AI_STEP;
+      // La casilla tiene que seguir segura no solo al llegar: también durante
+      // un margen amplio. Si no, la IA entra en el radio de una bomba activa,
+      // el modo huida la saca y el modo caza la vuelve a meter: oscila en el
+      // borde de la casilla hasta que estalla. Mejor rodearla o esperar.
+      const leave = arrive + Math.max(moveTicks * AI_STEP, cfg.fleeWindow);
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (!passable(nx, ny, p)) continue;
+        if (!safeDuring(threats, nx, ny, now, leave, cfg.margin)) continue;
+        const idx = t2 * N + ny * COLS + nx;
+        if (seen[idx]) continue;
+        seen[idx] = 1;
+        const dir = dx === 1 ? 'right' : dx === -1 ? 'left' : dy === 1 ? 'down' : 'up';
+        layers[t2].push({ cell: ny * COLS + nx, first: st.first || dir });
+      }
+    }
+  }
+  return null;
+}
+
+// Distancias BFS (en pasos) a las casillas transitables cercanas.
+function bfsSteps(sx, sy, maxSteps, who) {
+  const dist = new Map([[sy * COLS + sx, 0]]);
+  const q = [[sx, sy, 0]];
+  for (let head = 0; head < q.length; head++) {
+    const [x, y, d] = q[head];
+    if (d >= maxSteps) continue;
+    for (const [dx, dy] of DIRS) {
+      const nx = x + dx, ny = y + dy, k = ny * COLS + nx;
+      if (dist.has(k) || !passable(nx, ny, who)) continue;
+      dist.set(k, d + 1);
+      q.push([nx, ny, d + 1]);
+    }
+  }
+  return dist;
+}
+
+// Puntúa plantar en (x,y): daño al rival, trampa, bloques y salida propia.
+function evaluateSpot(p, enemy, x, y, dist, cfg) {
+  const blast = blastCells(x, y, p.fire);
+  const targets = [[enemy.gx, enemy.gy]];
+  if (cfg.predict) {
+    // Extrapola el movimiento del rival un paso (si se está moviendo).
+    const ex = Math.sign(enemy.x - enemy.prevX), ey = Math.sign(enemy.y - enemy.prevY);
+    if (ex || ey) {
+      const px = enemy.gx + ex, py = enemy.gy + ey;
+      if (px >= 0 && py >= 0 && px < COLS && py < ROWS) targets.push([px, py]);
+    }
+  }
+  let hits = 0, blocks = 0;
+  for (const c of blast) {
+    if (targets.some(([tx, ty]) => tx === c.gx && ty === c.gy)) hits++;
+    if (tiles[c.gy][c.gx] === BLOCK) blocks++;
+  }
+
+  // Si le alcanza, valora dejarlo sin salida: menos huecos libres, mejor.
+  let trap = 0;
+  if (hits) {
+    let exits = 0;
+    for (const [dx, dy] of DIRS) {
+      const nx = enemy.gx + dx, ny = enemy.gy + dy;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || !passable(nx, ny)) continue;
+      if (!blast.some(c => c.gx === nx && c.gy === ny)) exits++;
+    }
+    trap = Math.max(0, 3 - exits);
+  }
+
+  let score = hits ? 120 + trap * 18 : 0;
+  if (blocks) {
+    score += 16 + blocks * 8;
+    // Los bloques que acercan al rival valen más: cavar hacia él abre línea
+    // de tiro; cavar lejos solo pierde tiempo.
+    let nearest = 99;
+    for (const c of blast) if (tiles[c.gy][c.gx] === BLOCK) nearest = Math.min(nearest,
+      Math.abs(c.gx - enemy.gx) + Math.abs(c.gy - enemy.gy));
+    score += Math.max(0, 9 - nearest) * 5;
+  }
+  score -= dist * 2;
+  // No perder el tiempo plantando lejos del rival si hay algo parecido cerca.
+  score -= Math.max(0, Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) - 4) * 1.5;
+  if (score < cfg.bombScore) return { score, x, y, dist, escape: false };
+
+  // ¿Tengo salida real antes de que estalle mi propia bomba? La ruta se
+  // calcula por DISTANCIA hasta una casilla que no vuelva a arder nunca: así
+  // no se aceptan escapes que acaban en un callejón sin salida.
+  const extra = { gx: x, gy: y, fire: p.fire, fuse: FUSE_TIME, owner: p };
+  const threats = buildThreats(extra);
+  // La mecha real puede ser menor por reacción en cadena: el plazo de huida
+  // es el primer instante letal de la propia casilla, no siempre 2,2 s.
+  const deadline = timeToLethal(threats, x, y) - 0.1;
+  const esc = escapeRoute(p, threats, deadline, cfg, x, y, enemy, false);
+  const escape = !!esc;
+  if (!escape) score -= 400;
+  return { score, x, y, dist, escape, hits, blocks };
+}
+
+// Mejores casillas donde plantar (ordenadas). Vacío si no puedo plantar o
+// ninguna merece la pena.
+function chooseSpots(p, enemy, cfg) {
+  if (p.activeBombs >= p.maxBombs || p.spawnShield > 0) return [];
+  const dist = bfsSteps(p.gx, p.gy, cfg.range, p);
+  const spots = [];
+  for (const [k, d] of dist) {
+    const x = k % COLS, y = (k / COLS) | 0;
+    const blast = blastCells(x, y, p.fire);
+    const touchesBlock = blast.some(c => tiles[c.gy][c.gx] === BLOCK);
+    const touchesEnemy = blast.some(c => c.gx === enemy.gx && c.gy === enemy.gy);
+    if (!touchesBlock && !touchesEnemy) continue;
+    const ev = evaluateSpot(p, enemy, x, y, d, cfg);
+    if (ev.score >= cfg.bombScore) spots.push(ev);
+  }
+  spots.sort((a, b) => b.score - a.score);
+  return spots.slice(0, 5);
+}
+
+// Power-up más rentable con ruta segura.
+function choosePowerup(p, threats, cfg) {
+  const val = pu => pu.kind === 'B' ? 2 : pu.kind === 'F' ? 1.5 : 1;
+  const order = powerups.slice().sort((a, b) =>
+    (Math.abs(a.gx - p.gx) + Math.abs(a.gy - p.gy) - val(a)) -
+    (Math.abs(b.gx - p.gx) + Math.abs(b.gy - p.gy) - val(b)));
+  for (const pu of order) {
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === pu.gx && y === pu.gy, threats, cfg, cfg.horizon);
+    if (plan) return plan;
+  }
+  return null;
+}
+
+function wanderDir(p, threats, cfg) {
+  const opts = [];
+  for (const d of ['up', 'down', 'left', 'right']) {
+    const [nx, ny] = neighborCoords(p, d);
+    if (passable(nx, ny, p) && safeDuring(threats, nx, ny, 0, 0.3, cfg.margin)) opts.push(d);
+  }
+  return opts.length ? opts[Math.floor(Math.random() * opts.length)] : null;
+}
+
+// Sin salida calculable: el vecino que tarde más en arder.
+function desperateDir(p, threats) {
+  let best = null, bestT = -1;
+  for (const d of ['up', 'down', 'left', 'right']) {
+    const [nx, ny] = neighborCoords(p, d);
+    if (!passable(nx, ny, p)) continue;
+    const t = timeToLethal(threats, nx, ny);
+    if (t > bestT) { bestT = t; best = d; }
+  }
+  return best;
+}
+
+// Ruta de escape REAL: BFS por casillas hasta la primera que no vuelva a
+// arder (sin amenazas de ningún tipo), sin pasar por casillas que estén en
+// llamas al cruzar. Se compromete la ruta entera, no solo el primer paso:
+// antes la IA replanificaba cada 0,1 s y acababa metiéndose en callejones sin
+// salida o dudando hasta que la bomba estallaba.
+function escapeRoute(p, threats, deadline, cfg, sx, sy, enemy, preferFar) {
+  const mt = TILE / (p.speed * 60);          // segundos por casilla
+  const maxD = Math.floor((deadline - mt * 0.6) / mt);
+  if (maxD < 1) return null;
+  const N = COLS * ROWS;
+  const prev = new Int16Array(N).fill(-1);
+  const dist = new Int16Array(N).fill(-1);
+  const start = (sy === undefined ? p.gy : sy) * COLS + (sx === undefined ? p.gx : sx);
+  dist[start] = 0;
+  const q = [start];
+  // Entre todas las casillas seguras alcanzables, quedarse con la que más
+  // aleja del rival (y, a igualdad, la más cercana). Elegir la primera del
+  // BFS podía mandar a la IA a huir justo hacia el rival, que le cortaba la
+  // salida con otra bomba.
+  const farStart = enemy
+    ? Math.abs(((sx === undefined ? p.gx : sx)) - enemy.gx) +
+      Math.abs(((sy === undefined ? p.gy : sy)) - enemy.gy)
+    : 0;
+  let best = -1, bestScore = -Infinity;
+  for (let h = 0; h < q.length; h++) {
+    const cell = q[h], x = cell % COLS, y = (cell / COLS) | 0, d = dist[cell];
+    if (d > 0 && !threats[cell]) {
+      const far = preferFar && enemy ? Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) : 0;
+      // No hace falta cruzar el mapa: basta con no acercarse al rival. Entre
+      // las metas que no se le acercan, la más próxima (huida corta).
+      const score = (preferFar && far >= farStart ? 1000 : 0) - d;
+      if (score > bestScore) { bestScore = score; best = cell; }
+    }
+    if (d >= maxD) continue;
+    const t0 = d * mt, t1 = t0 + Math.max(mt * 1.5, 1.0);
+    for (const [dx, dy] of DIRS) {
+      const nx = x + dx, ny = y + dy;
+      if (!passable(nx, ny, p)) continue;
+      // No se planifica la huida pasando por la casilla del rival: acababa
+      // corriendo hacia él y comiéndose su bomba.
+      if (enemy && nx === enemy.gx && ny === enemy.gy) continue;
+      const k = ny * COLS + nx;
+      if (dist[k] !== -1) continue;
+      if (!safeDuring(threats, nx, ny, t0, t1, cfg.margin)) continue;
+      dist[k] = d + 1;
+      prev[k] = cell;
+      q.push(k);
+    }
+  }
+  if (best < 0) return null;
+  const route = [];
+  for (let c = best; c !== start; c = prev[c]) route.push(c);
+  route.reverse();
+  return { route, arrive: dist[best] * mt };
+}
+
+// ¿Sobrevive la huida si el rival pone una bomba? Simula una bomba en su
+// casilla y en las de al lado (puede dar un paso y plantarla). Si alguna de
+// esas bombas deja la huida sin salida, plantar ahí es un suicidio lento: el
+// rival corta el único pasillo mientras la mecha corre. Devuelve true si hay
+// salida en todos los casos.
+function routeSurvivesRival(p, enemy, cfg) {
+  const spots = [[enemy.gx, enemy.gy]];
+  for (const [dx, dy] of DIRS) spots.push([enemy.gx + dx, enemy.gy + dy]);
+  for (const [bx, by] of spots) {
+    if (bx < 0 || by < 0 || bx >= COLS || by >= ROWS) continue;
+    if (tiles[by][bx] !== EMPTY) continue;
+    if (bx === p.gx && by === p.gy) continue;
+    if (bombs.some(b => b.gx === bx && b.gy === by)) continue;   // ya hay bomba
+    const rb = { gx: bx, gy: by, fire: enemy.fire, fuse: FUSE_TIME, owner: enemy };
+    const th = buildThreats(rb);
+    const dl = timeToLethal(th, p.gx, p.gy) - 0.1;
+    if (!escapeRoute(p, th, dl, cfg, undefined, undefined, enemy)) return false;
+  }
+  return true;
+}
+
+// Sigue la ruta comprometida paso a paso. Devuelve true si sigue en marcha.
+function followRoute(p, ai, threats, dt, cfg) {
+  const mt = TILE / (p.speed * 60);
+  while (ai.route && ai.route.length) {
+    const cell = ai.route[0];
+    const gx = cell % COLS, gy = (cell / COLS) | 0;
+    const tx = gx * TILE + TILE / 2, ty = gy * TILE + TILE / 2;
+    // La ruta puede haberse invalidado (bomba nueva, bloque destruido...).
+    if (!passable(gx, gy, p) || !safeDuring(threats, gx, gy, 0, mt * 2, cfg.margin)) {
+      ai.route = null;
+      // Aviso a updateAI: la ruta se cortó, hay que huir ya. Antes se volvía
+      // a cazar estando dentro del radio de la propia bomba y moría.
+      ai.routeBlocked = true;
+      return false;
+    }
+    if (Math.abs(tx - p.x) <= 2.5 && Math.abs(ty - p.y) <= 2.5) {
+      ai.route.shift();                       // casilla alcanzada
+      continue;
+    }
+    if (Math.abs(tx - p.x) > 2.5) movePlayer(p, Math.sign(tx - p.x), 0, dt);
+    else movePlayer(p, 0, Math.sign(ty - p.y), dt);
+    return true;
+  }
+  ai.route = null;
+  return false;
+}
+
+function clearStep(p) {
+  p.ai.dir = null; p.ai.fleeDir = null; p.ai.think = 0; p.ai.stepTo = null;
+}
+
+function stepAI(p, dir, dt, threats) {
+  if (!dir) return;
+  const ai = p.ai;
+  // La casilla destino se fija al empezar el paso y NO se recalcula con
+  // p.gx/p.gy cada frame. p.gx cambia al cruzar el borde, así que recalcular
+  // hacía que el "destino" saltara a la casilla siguiente (a veces una pared):
+  // la IA se paraba en el borde, replanificaba y volvía, oscilando.
+  let nx, ny;
+  if (ai.stepTo) { nx = ai.stepTo[0]; ny = ai.stepTo[1]; }
+  else {
+    [nx, ny] = neighborCoords(p, dir);
+    if (!passable(nx, ny, p)) { clearStep(p); return; }
+    ai.stepTo = [nx, ny];
+  }
+  const tx = nx * TILE + TILE / 2, ty = ny * TILE + TILE / 2;
+  if (!passable(nx, ny, p)) { clearStep(p); return; }
+  const dx = tx - p.x, dy = ty - p.y;
+  // ¿Ya está en el centro? Paso terminado: replanificar.
+  if (Math.abs(dx) <= 2.5 && Math.abs(dy) <= 2.5) { clearStep(p); return; }
+  // Revalidar el destino con las mechas ACTUALES: un plan calculado hace
+  // 0,3 s puede llevar justo a una casilla que estalla al llegar.
+  const tMove = Math.max(0.05, Math.hypot(dx, dy) / (p.speed * 60));
+  if (!safeDuring(threats, nx, ny, 0, tMove * 2, 0.03)) {
+    // La casilla destino aún arde (o va a arder al llegar): en caza, esperar
+    // quieto a que se despeje. Antes se borraba el plan cada frame y la IA
+    // oscilaba en el borde sin avanzar. Huyendo sí se replanifica al momento.
+    if (ai.mode === 'flee') clearStep(p);
+    return;
+  }
+  // Avanzar hacia el centro de la casilla fijada (puede requerir corregir en
+  // el otro eje si el paso empezó descentrado).
+  if (Math.abs(dx) > Math.abs(dy)) movePlayer(p, Math.sign(dx), 0, dt);
+  else movePlayer(p, 0, Math.sign(dy), dt);
+  if (Math.abs(tx - p.x) <= 2.5 && Math.abs(ty - p.y) <= 2.5) clearStep(p);
+}
+
+function updateAI(p, enemy, dt) {
+  const cfg = aiCfg();
+  const ai = p.ai;
+  ai.think -= dt;
+
+  const threats = buildThreats();
+
+  const tLethal = timeToLethal(threats, p.gx, p.gy);
+  // Sólo se huye cuando el fuego llega de verdad: forzar la huida con
+  // cualquier bomba propia hacía que la IA entrara y saliera del radio de su
+  // propia bomba (tira y afloja) hasta quedarse sin tiempo.
+  // Excepción: si la ruta de escape comprometida se cortó (p. ej. el rival
+  // pone una bomba en la salida) y la casilla actual está amenazada, hay que
+  // huir en el acto aunque la mecha aún quede lejos.
+  const routeBlocked = p.ai.routeBlocked;
+  p.ai.routeBlocked = false;
+  const mustFlee = tLethal <= cfg.fleeWindow || (routeBlocked && tLethal < Infinity);
+
+  // Detector de atascos: si no avanza, elige una dirección libre al azar.
+  ai.stuckT -= dt;
+  if (ai.stuckT <= 0) {
+    ai.stuckT = 0.5;
+    if (!mustFlee && Math.abs(p.x - ai.chkX) + Math.abs(p.y - ai.chkY) < 4) {
+      ai.dir = wanderDir(p, threats, cfg);
+      ai.think = 0;
+    }
+    ai.chkX = p.x; ai.chkY = p.y;
+  }
+
+  if (mustFlee) {
+    ai.mode = 'flee';
+    ai.target = null;
+    ai.stepTo = null;
+    // Seguir la ruta ya comprometida (sin replanificar a mitad de camino:
+    // replanificar cada 0,1 s hacía que la IA dudara y muriera).
+    if (ai.route && followRoute(p, ai, threats, dt, cfg)) return;
+    ai.dir = null;
+    ai.stepTo = null;
+    if (ai.think <= 0 || !ai.fleeDir) {
+      ai.think = 0.10;
+      const esc = escapeRoute(p, threats, tLethal, cfg, undefined, undefined, enemy, true);
+      if (esc) {
+        ai.fleeDir = null;
+        ai.route = esc.route;
+        followRoute(p, ai, threats, dt, cfg);
+        return;
+      }
+      // Sin casilla totalmente segura alcanzable: planificador con espera.
+      const plan = planPath(p, p.gx, p.gy,
+        (x, y) => !threats[y * COLS + x],
+        threats, cfg, cfg.horizon);
+      ai.fleeDir = plan ? plan.first : desperateDir(p, threats);
+    }
+    stepAI(p, ai.fleeDir, dt, threats);
+    return;
+  }
+  ai.fleeDir = null;
+  // Si quedaba ruta de escape, terminarla antes de volver a cazar (la ruta
+  // acaba en una casilla sin ninguna amenaza).
+  if (ai.route && followRoute(p, ai, threats, dt, cfg)) return;
+
+  if (ai.think > 0 && ai.dir) { stepAI(p, ai.dir, dt, threats); return; }
+  ai.think = cfg.think;
+  ai.mode = 'hunt';
+
+  // 1) ¿Merece la pena plantar aquí mismo?
+  const spots = chooseSpots(p, enemy, cfg);
+  for (const s of spots) {
+    if (s.dist !== 0) break;
+    if (!s.escape) continue;
+    // Comprobación final con las mechas de ESTE frame (pudieron bajar desde
+    // que se puntuó la casilla) y ruta de escape completa comprometida.
+    const probeBomb = { gx: p.gx, gy: p.gy, fire: p.fire, fuse: FUSE_TIME, owner: p };
+    const probe = buildThreats(probeBomb);
+    const esc = escapeRoute(p, probe, timeToLethal(probe, p.gx, p.gy) - 0.1, cfg, undefined, undefined, enemy, true);
+    if (!esc) continue;
+    if (!routeSurvivesRival(p, enemy, cfg)) continue;
+    if (!placeBomb(p)) continue;
+    ai.dir = null;
+    ai.fleeDir = null;
+    ai.target = null;
+    ai.stepTo = null;
+    ai.route = esc.route;
+    ai.mode = 'flee';
+    followRoute(p, ai, probe, dt, cfg);
+    return;
+  }
+
+  // 2) Acercarse a una casilla desde la que bombardear.
+  //    El destino se mantiene hasta llegar (o dejar de ser alcanzable). Antes
+  //    se reelegía cada 0,1-0,3 s y, con dos casillas vecinas de puntuación
+  //    parecida, la IA iba y volvía entre ellas sin decidirse.
+  if (ai.target && ai.target[0] === p.gx && ai.target[1] === p.gy) ai.target = null;
+  if (ai.target) {
+    const [tx2, ty2] = ai.target;
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === tx2 && y === ty2, threats, cfg, cfg.horizon);
+    if (plan) {
+      if (plan.first) {
+        ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
+        stepAI(p, ai.dir, dt, threats);
+      }
+      // plan sin primer paso = toca esperar aquí (el planificador ya lo tuvo
+      // en cuenta); no cambiar de destino.
+      return;
+    }
+    ai.target = null;
+  }
+  for (const s of spots) {
+    const plan = planPath(p, p.gx, p.gy, (x, y) => x === s.x && y === s.y, threats, cfg, cfg.horizon);
+    if (plan) {
+      ai.target = [s.x, s.y];
+      if (plan.first) {
+        ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || plan.first) : plan.first;
+        stepAI(p, ai.dir, dt, threats);
+      }
+      return;
+    }
+  }
+
+  // 3) Power-up cercano y seguro (prioridad si está a menos de ~0,6 s).
+  const pu = choosePowerup(p, threats, cfg);
+  if (pu && pu.first) {
+    if (pu.arrive <= 0.6) { ai.dir = pu.first; stepAI(p, ai.dir, dt, threats); return; }
+  }
+
+  // 4) Acercarse al rival para tener línea de tiro (sólo si aún no está en
+  //    rango: si ya lo está, el objetivo laxo se cumplía en ambas casillas
+  //    vecinas y la IA oscilaba entre ellas).
+  const dEnemy = Math.abs(p.gx - enemy.gx) + Math.abs(p.gy - enemy.gy);
+  const close = dEnemy > 2 ? planPath(p, p.gx, p.gy,
+    (x, y) => Math.abs(x - enemy.gx) + Math.abs(y - enemy.gy) <= 2,
+    threats, cfg, cfg.horizon) : null;
+  if (close && close.first) {
+    ai.dir = cfg.mistake && Math.random() < cfg.mistake ? (wanderDir(p, threats, cfg) || close.first) : close.first;
+    stepAI(p, ai.dir, dt, threats);
+    return;
+  }
+
+  // 5) Recoger el power-up aunque esté algo más lejos, o vagar.
+  if (pu && pu.first) { ai.dir = pu.first; stepAI(p, ai.dir, dt, threats); return; }
+  ai.dir = wanderDir(p, threats, cfg);
+  stepAI(p, ai.dir, dt, threats);
+}
+
+function neighborCoords(p, d) {
+  if (d === 'up') return [p.gx, p.gy - 1];
+  if (d === 'down') return [p.gx, p.gy + 1];
+  if (d === 'left') return [p.gx - 1, p.gy];
+  return [p.gx + 1, p.gy];
+}
+
+// ============ Entrada jugador ============
+// NOTA: esta función quedó sin usar cuando la entrada se movió a
+// update(). Se conserva actualizada a los controles vigentes por si
+// se reutiliza: P1 flechas+Espacio, P2 WASD+F.
+function humanInput(p1, p2, dt) {
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft']) dx -= 1; if (keys['ArrowRight']) dx += 1;
+  if (keys['ArrowUp']) dy -= 1; if (keys['ArrowDown']) dy += 1;
+  if (dx && dy) { /* prioridad a la última tecla no detectable: se mueve en diagonal suave */ }
+  movePlayer(p1, dx, dy, dt);
+  if (keys[' ']) placeBomb(p1);
+
+  if (mode2P && p2) {
+    let dx2 = 0, dy2 = 0;
+    if (keys['a']) dx2 -= 1; if (keys['d']) dx2 += 1;
+    if (keys['w']) dy2 -= 1; if (keys['s']) dy2 += 1;
+    movePlayer(p2, dx2, dy2, dt);
+    if (keys['f']) placeBomb(p2);
+  }
+}
+
+// táctil (solo P1)
+const touchDir = { up:false, down:false, left:false, right:false };
+let touchBombHeld = false;
+document.querySelectorAll('#touchPad [data-dir]').forEach(btn => {
+  const d = btn.dataset.dir;
+  const on = e => { e.preventDefault(); touchDir[d] = true; };
+  const off = e => { e.preventDefault(); touchDir[d] = false; };
+  btn.addEventListener('pointerdown', on);
+  btn.addEventListener('pointerup', off);
+  btn.addEventListener('pointerleave', off);
+  btn.addEventListener('pointercancel', off);
+});
+const tb = document.getElementById('touchBomb');
+tb.addEventListener('pointerdown', e => { e.preventDefault(); touchBombHeld = true; });
+tb.addEventListener('pointerup', () => touchBombHeld = false);
+tb.addEventListener('pointerleave', () => touchBombHeld = false);
+
+// ============ Power-ups recogidos ============
+function collectPowerups(p) {
+  for (const pu of powerups) {
+    if (pu.gx === p.gx && pu.gy === p.gy) {
+      pu.dead = true;
+      SFX.pickup();
+      if (pu.kind === 'F') p.fire = Math.min(6, p.fire + 1);
+      if (pu.kind === 'B') p.maxBombs = Math.min(5, p.maxBombs + 1);
+      if (pu.kind === 'V') p.speed = Math.min(4.6, p.speed + 0.35);
+      for (let i = 0; i < 10; i++)
+        particles.push({ x: pu.gx*TILE+TILE/2, y: pu.gy*TILE+TILE/2,
+          vx: (Math.random()-0.5)*140, vy: -Math.random()*140,
+          t: 0.5, life: 0.5, color: '#7bf1a8', r: 3 });
+    }
+  }
+  powerups = powerups.filter(p => !p.dead);
+}
+
+// ============ Rondas / partida ============
+function setMsg(text, secs) {
+  document.getElementById('msg').innerHTML = text;
+  msgUntil = performance.now() + (secs || 4) * 1000;
+}
+function updateHUD() {
+  document.getElementById('score1').textContent = score[0];
+  document.getElementById('score2').textContent = score[1];
+  document.getElementById('label1').textContent = mode2P ? 'J1' : 'Tú';
+  document.getElementById('label2').textContent = mode2P ? 'J2' : 'IA';
+  document.getElementById('roundNum').textContent = round;
+  document.getElementById('timer').textContent = Math.max(0, Math.ceil(timer));
+
+  // Mejoras del jugador: bombas disponibles, alcance del fuego y velocidad
+  // (p.speed está en px por frame a 60 fps; se muestra en casillas/segundo).
+  const p1 = players[0], p2 = players[1];
+  const speedCells = p => p.speed * 60 / TILE;
+  if (p1) {
+    document.getElementById('bombs1').textContent = p1.maxBombs;
+    document.getElementById('fire1').textContent = p1.fire;
+    document.getElementById('speed1').textContent = speedCells(p1).toFixed(1);
+  }
+  const stats2 = document.getElementById('stats2');
+  if (stats2) {
+    stats2.style.display = mode2P ? '' : 'none';
+    if (p2) {
+      document.getElementById('bombs2').textContent = p2.maxBombs;
+      document.getElementById('fire2').textContent = p2.fire;
+      document.getElementById('speed2').textContent = speedCells(p2).toFixed(1);
+    }
+  }
+}
+function newRound() {
+  buildMap();
+  bombs = []; explosions = []; powerups = []; particles = [];
+  players = [
+    makePlayer(1, 1, '#3fa7ff', '#1c5f9e', false),
+    makePlayer(COLS-2, 1, '#ff5e4d', '#b03224', !mode2P)
+  ];
+  timer = 180;
+  state = 'playing';
+  document.getElementById('startBtn').textContent = 'Reiniciar ronda';
+  setMsg(mode2P ? '¡Ronda ' + round + '! Jugador 1 vs Jugador 2. ¡A por ellos!' : '¡Ronda ' + round + '! Tú contra la IA. ¡No te quedes en la explosión!', 3);
+  updateHUD();
+}
+function endRound(winnerIdx, reason) {
+  if (state !== 'playing') return;
+  score[winnerIdx]++;
+  state = 'roundEnd';
+  setTimeout(() => {
+    if (score[winnerIdx] >= 3) {
+      state = 'matchEnd';
+      const names = mode2P ? ['¡Jugador 1 gana la partida! 🏆', '¡Jugador 2 gana la partida! 🏆']
+                           : ['🏆 ¡GANAS LA PARTIDA! La IA ha sido derrotada.', '💥 La IA gana la partida. ¡Revancha!'];
+      if (mode2P || winnerIdx === 0) SFX.win(); else SFX.lose();
+      setMsg(names[winnerIdx] + ' Pulsa «Reiniciar partida» para jugar otra vez.', 9999);
+      document.getElementById('startBtn').textContent = '¡A jugar!';
+    } else {
+      round++;
+      newRound();
+    }
+    updateHUD();
+  }, 2200);
+  const who = mode2P ? (winnerIdx === 0 ? 'Jugador 1' : 'Jugador 2') : (winnerIdx === 0 ? '¡Tú ganas la ronda!' : 'La IA gana la ronda');
+  setMsg(who + ' ' + reason + ' · Marcador ' + score[0] + ' – ' + score[1], 9999);
+  updateHUD();
+}
+function killPlayer(idx, cause) {
+  const p = players[idx];
+  if (!p.alive) return;
+  p.alive = false;
+  SFX.die();
+  for (let i = 0; i < 26; i++)
+    particles.push({ x: p.x, y: p.y, vx: (Math.random()-0.5)*300, vy: (Math.random()-0.5)*300,
+      t: 0.7, life: 0.7, color: p.color, r: 3 + Math.random()*4 });
+  endRound(1 - idx, cause);
+}
+
+// ============ Update ============
+function update(dt) {
+  if (state !== 'playing') { updateParticles(dt); return; }
+
+  timer -= dt;
+  if (timer <= 0) { timer = 0; endRound(0, 'por tiempo (nadie explotó)'); }
+
+  const [p1, p2] = players;
+
+  // entrada humana (+ táctil)
+  // Jugador 1 (tú): FLECHAS del cursor + Espacio para la bomba.
+  // Jugador 2 (solo modo 2P): WASD + F. (Antes era al revés.)
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft'] || touchDir.left) dx -= 1;
+  if (keys['ArrowRight'] || touchDir.right) dx += 1;
+  if (keys['ArrowUp'] || touchDir.up) dy -= 1;
+  if (keys['ArrowDown'] || touchDir.down) dy += 1;
+  movePlayer(p1, dx, dy, dt);
+  if (keys[' '] || touchBombHeld) placeBomb(p1);
+
+  if (mode2P) {
+    let dx2 = 0, dy2 = 0;
+    if (keys['a']) dx2 -= 1; if (keys['d']) dx2 += 1;
+    if (keys['w']) dy2 -= 1; if (keys['s']) dy2 += 1;
+    movePlayer(p2, dx2, dy2, dt);
+    if (keys['f']) placeBomb(p2);
+  } else {
+    updateAI(p2, p1, dt);
+  }
+
+  // escudo de spawn
+  for (const p of players) if (p.spawnShield > 0) p.spawnShield -= dt;
+
+  // La bomba deja de ser fantasma para su dueño en cuanto su CUERPO
+  // abandona por completo la casilla (entonces ya no podrá reentrar).
+  for (const b of bombs) {
+    if (b.ghost) {
+      const o = b.owner;
+      if (!bodyOverlapsTile(o, b.gx, b.gy)) b.ghost = false;
+    }
+  }
+
+  // bombas
+  for (const b of bombs) {
+    b.fuse -= dt;
+    if (b.fuse <= 0 && !b.done) { b.done = true; explodeBomb(b, dt); b.owner.activeBombs--; }
+  }
+  bombs = bombs.filter(b => !b.done);
+
+  // explosiones
+  for (const e of explosions) e.t -= dt;
+  explosions = explosions.filter(e => e.t > 0);
+
+  // power-ups
+  for (const pu of powerups) pu.t += dt;
+  for (const p of players) if (p.alive) collectPowerups(p);
+
+  // muertes
+  players.forEach((p, i) => {
+    // La casilla de la PROPIA bomba recién plantada (fantasma) NO mata:
+    // en el frame en que explota una bomba anterior, la IA planta otra
+    // en su casilla y el kill-test la alcanzaba antes de que pudiera
+    // huir (confirmado en traza: (11,2) recién plantada → muerte).
+    // El fuego ajeno y el de bombas ya sólidas sí mata con normalidad.
+    const ownGhostBomb = bombs.some(b => b.owner === p && b.ghost && b.gx === p.gx && b.gy === p.gy);
+    if (p.alive && p.spawnShield <= 0 && !ownGhostBomb && inExplosion(p.x, p.y)) killPlayer(i, '💥 explotó');
+  });
+
+  updateParticles(dt);
+  for (const p of players) p.animT += dt * 8;
+  updateHUD();
+}
+function updateParticles(dt) {
+  for (const pt of particles) { pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 260 * dt; pt.t -= dt; }
+  particles = particles.filter(p => p.t > 0);
+}
+
+// ============ Dibujo ============
+function drawTile(gx, gy) {
+  const x = gx * TILE, y = gy * TILE, t = tiles[gy][gx];
+  ctx.fillStyle = (gx + gy) % 2 === 0 ? '#2b1f4a' : '#271b44';
+  ctx.fillRect(x, y, TILE, TILE);
+  if (t === WALL) {
+    ctx.fillStyle = '#5b4a86'; ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+    ctx.fillStyle = '#7d68b3'; ctx.fillRect(x + 3, y + 3, TILE - 6, 8);
+    ctx.fillStyle = '#3d2f63'; ctx.fillRect(x + 3, y + TILE - 11, TILE - 6, 8);
+  } else if (t === BLOCK) {
+    ctx.fillStyle = '#a9743f'; ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+    ctx.fillStyle = '#c98d52'; ctx.fillRect(x + 3, y + 3, TILE - 6, 8);
+    ctx.fillStyle = '#8a5a2e'; ctx.fillRect(x + 3, y + TILE - 11, TILE - 6, 8);
+    ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x + 8, y + 14); ctx.lineTo(x + TILE - 8, y + 14);
+    ctx.moveTo(x + 8, y + 30); ctx.lineTo(x + TILE - 8, y + 30); ctx.stroke();
+  }
+  // borde rejilla suave
+  ctx.strokeStyle = 'rgba(0,0,0,.14)'; ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
+}
+
+function drawBomb(b) {
+  const pulse = 1 + Math.sin(performance.now() / 90) * 0.08;
+  const r = 15 * pulse;
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.fillStyle = '#191925';
+  ctx.beginPath(); ctx.arc(0, 2, r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#3a3a52';
+  ctx.beginPath(); ctx.arc(-4, -3, r * 0.45, 0, Math.PI * 2); ctx.fill();
+  // mecha
+  ctx.strokeStyle = '#c9a45c'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, -12); ctx.quadraticCurveTo(6, -20, 10, -18); ctx.stroke();
+  // chispa: parpadea más rápido al final de la mecha
+  const urgent = b.fuse < 0.6;
+  if (!urgent || Math.floor(performance.now() / 70) % 2 === 0) {
+    ctx.fillStyle = b.fuse < 0.6 ? '#ff5252' : '#ffd166';
+    ctx.beginPath(); ctx.arc(11, -19, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawExplosion(e) {
+  const x = e.gx * TILE, y = e.gy * TILE;
+  const life = e.t / e.max;
+  const a = Math.min(1, life * 2.2);
+  ctx.save();
+  ctx.globalAlpha = a;
+  const g = ctx.createRadialGradient(x+TILE/2, y+TILE/2, 4, x+TILE/2, y+TILE/2, TILE*0.62);
+  g.addColorStop(0, '#fff3b0'); g.addColorStop(0.45, '#ffb340'); g.addColorStop(1, 'rgba(228,87,46,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x+TILE/2, y+TILE/2, TILE*0.62, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawPowerup(pu) {
+  const x = pu.gx * TILE, y = pu.gy * TILE;
+  const bob = Math.sin(pu.t * 5) * 2;
+  const colors = { F: '#ff8c42', B: '#5eb1ff', V: '#7bf1a8' };
+  ctx.save();
+  ctx.translate(x + TILE/2, y + TILE/2 + bob);
+  ctx.fillStyle = colors[pu.kind];
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(-15, -15, 30, 30, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#1d1430'; ctx.font = 'bold 19px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(pu.kind === 'B' ? '💣' : pu.kind, 0, 1);
+  ctx.restore();
+}
+
+function drawPlayer(p) {
+  if (!p.alive) return;
+  const bob = Math.sin(p.animT) * 1.5;
+  ctx.save();
+  ctx.translate(p.x, p.y + bob);
+  // sombra
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.beginPath(); ctx.ellipse(0, 14, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
+  // cuerpo
+  ctx.fillStyle = p.color;
+  ctx.beginPath(); ctx.roundRect(-14, -8, 28, 24, 9); ctx.fill();
+  ctx.fillStyle = p.dark;
+  ctx.beginPath(); ctx.roundRect(-14, 8, 28, 8, 4); ctx.fill();
+  // cabeza
+  ctx.fillStyle = '#ffe3c2';
+  ctx.beginPath(); ctx.arc(0, -12, 12, 0, Math.PI * 2); ctx.fill();
+  // antena con bola (color del equipo)
+  ctx.strokeStyle = p.color; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, -22); ctx.lineTo(0, -30); ctx.stroke();
+  ctx.fillStyle = p.color;
+  ctx.beginPath(); ctx.arc(0, -33, 5, 0, Math.PI * 2); ctx.fill();
+  // ojos
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(-4.5, -13, 2.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(4.5, -13, 2.2, 0, Math.PI * 2); ctx.fill();
+  // escudo de spawn
+  if (p.spawnShield > 0) {
+    ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, -4, 24, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  if (!tiles) return;
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTile(x, y);
+  for (const pu of powerups) drawPowerup(pu);
+  for (const b of bombs) drawBomb(b);
+  for (const e of explosions) drawExplosion(e);
+  // jugadores muertos dibujan una X (su partícula ya salió al morir)
+  for (const p of players) {
+    if (p.alive) drawPlayer(p);
+    else {
+      ctx.save(); ctx.translate(p.x, p.y);
+      ctx.strokeStyle = p.color; ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-13,-13); ctx.lineTo(13,13); ctx.moveTo(13,-13); ctx.lineTo(-13,13);
+      ctx.stroke(); ctx.restore();
+    }
+  }
+  for (const pt of particles) {
+    ctx.globalAlpha = Math.max(0, pt.t / pt.life);
+    ctx.fillStyle = pt.color;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (state === 'menu') {
+    ctx.fillStyle = 'rgba(13,9,26,.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#f2ede4'; ctx.textAlign = 'center';
+    ctx.font = 'bold 40px sans-serif';
+    ctx.fillText('💣 BOMBERMAN', W/2, H/2 - 30);
+    ctx.font = '19px sans-serif'; ctx.fillStyle = '#cfc6ea';
+    ctx.fillText(mode2P ? 'Jugador 1: flechas + Espacio · Jugador 2: WASD + F' : 'Tú: flechas del cursor + Espacio contra la IA', W/2, H/2 + 8);
+    ctx.fillText('Pulsa «¡A jugar!» para empezar', W/2, H/2 + 44);
+  }
+}
+
+// ============ Bucle ============
+function loop(ts) {
+  requestAnimationFrame(loop);
+  if (!lastTime) lastTime = ts;
+  let dt = (ts - lastTime) / 1000;
+  lastTime = ts;
+  if (dt > 0.05) dt = 0.05;
+  acc += dt;
+  const step = 1/60;
+  while (acc >= step) { update(step); acc -= step; }
+  draw();
+}
+
+// ============ Botones ============
+document.getElementById('startBtn').addEventListener('click', () => {
+  if (state === 'playing') { round = Math.max(1, round); newRound(); return; }
+  if (state === 'matchEnd' || state === 'roundEnd') { score = [0,0]; round = 1; }
+  newRound();
+});
+document.getElementById('restartBtn').addEventListener('click', () => { score = [0,0]; round = 1; newRound(); });
+document.getElementById('modeBtn').addEventListener('click', e => {
+  mode2P = !mode2P;
+  e.target.textContent = mode2P ? 'Modo: 2 jugadores local' : 'Modo: Tú vs IA';
+  score = [0,0]; round = 1;
+  if (state === 'menu') { buildMap(); bombs=[]; explosions=[]; powerups=[]; particles=[];
+    players = [makePlayer(1,1,'#3fa7ff','#1c5f9e',false), makePlayer(COLS-2,1,'#ff5e4d','#b03224',!mode2P)]; }
+  else newRound();
+  updateHUD();
+});
+
+// Dificultad de la IA (se recuerda entre partidas si el navegador lo permite).
+const aiSel = document.getElementById('aiLevel');
+try { const saved = localStorage.getItem('bm_ai'); if (AI_LEVELS[saved]) aiLevel = saved; } catch (e) {}
+aiSel.value = aiLevel;
+aiSel.addEventListener('change', e => {
+  aiLevel = e.target.value;
+  try { localStorage.setItem('bm_ai', aiLevel); } catch (e) {}
+  for (const p of players) if (p && p.isAI) { p.ai.think = 0; p.ai.fleeDir = null; p.ai.route = null; }
+  SFX.pickup();
+});
+
+// ============ Arranque (menú con arena de fondo) ============
+buildMap(); bombs = []; explosions = []; powerups = []; particles = [];
+players = [makePlayer(1,1,'#3fa7ff','#1c5f9e',false), makePlayer(COLS-2,1,'#ff5e4d','#b03224',true)];
+updateHUD();
+requestAnimationFrame(loop);
+</script>
 </body>
 </html>

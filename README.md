@@ -15,6 +15,8 @@ Abre `index.html` en cualquier navegador moderno (o sírvelo con cualquier servi
 
 En móvil/táctil hay botones en pantalla para el Jugador 1.
 
+La cabecera muestra en todo momento tus **bombas simultáneas**, el **alcance del fuego** y tu **velocidad** (en casillas por segundo), y se actualiza al instante al recoger power-ups. En modo 2 jugadores aparece también la fila del Jugador 2.
+
 🔊 Sonidos generados por código (WebAudio, sin archivos): colocar bomba, explosión, power-up al aparecer/al recogerlo, muerte y victoria. Botón 🔊/🔇 para silenciar.
 
 ## Reglas
@@ -31,7 +33,7 @@ En móvil/táctil hay botones en pantalla para el Jugador 1.
 
 ## Modos
 
-- **Tú vs IA** (por defecto): la IA huye del peligro con BFS, persigue si puede, rompe bloques y pone bombas cerca de ti. A veces se pone nerviosa y se queda atascada — como todo rival honesto.
+- **Tú vs IA** (por defecto): la IA planifica en tiempo real (ver *Notas técnicas*), persigue, rompe bloques, recoge power-ups y coloca bombas solo si tiene una ruta de escape segura. Dificultad **Fácil / Normal / Difícil** en el desplegable 🤖 de la cabecera.
 - **2 jugadores local**: dos personas, un teclado. Botón «Modo» en la pantalla.
 
 ## Publicar en GitHub Pages
@@ -59,6 +61,11 @@ bomberman/
 ## Notas técnicas
 
 - Render en Canvas 2D con tiles de 48 px (lienzo 616×528), píxel-art dibujado por código.
-- IA con búsqueda en anchura (BFS): mapa de peligro (bombas a punto de explotar + explosiones activas), escape, persecución, recogida de power-ups y recolocación tras plantar una bomba.
+- IA con **mapa de amenazas en tiempo**: cada bomba aporta un intervalo letal `[mecha, mecha + 0,55 s]` a las casillas de su radio (incluidas cadenas). Sobre ese mapa un planificador BFS tiempo-expandido busca rutas que llegan antes de que arda o esperan a que se apague.
+- Antes de plantar, la IA puntúa cada casilla: daño al rival, trampa (dejarlo sin salida), bloques rotos y cercanía. Solo coloca la bomba si existe una **ruta de escape completa** hasta una casilla que no vuelva a arder, con tiempo de sobra antes de la mecha; luego sigue esa ruta sin replanificar a mitad de camino.
+- La huida evita pasar por la casilla del rival y, si hay varias salidas, prefiere la que no se le acerque. Además se comprueba que la salida siga existiendo aunque el rival plante una bomba en su casilla o en las de al lado: si solo hay un pasillo, no se planta ahí.
+- Si una ruta comprometida se corta (el rival pone una bomba en la salida), la IA vuelve a huir en el acto aunque la mecha aún quede lejos; antes se ponía a cazar dentro del radio de su propia bomba.
+- Cada paso se termina hasta el **centro de la casilla destino** antes de replanificar. Así no oscila izquierda/derecha en el borde de dos casillas (el `gx` de la casilla cambiaba cada frame) y, si la casilla aún arde, espera quieta a que se despeje.
+- Tres niveles de dificultad ajustan tiempo de reacción, margen de seguridad, horizonte de búsqueda y tasa de errores.
 - Sin imágenes ni audio externos: todo procedural.
 # bomberman
