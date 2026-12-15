@@ -15,6 +15,8 @@ Abre `index.html` en cualquier navegador moderno (o sírvelo con cualquier servi
 
 En móvil/táctil hay botones en pantalla para el Jugador 1.
 
+La cabecera muestra en todo momento tus **bombas simultáneas**, el **alcance del fuego** y tu **velocidad** (en casillas por segundo), y se actualiza al instante al recoger power-ups. En modo 2 jugadores aparece también la fila del Jugador 2.
+
 🔊 Sonidos generados por código (WebAudio, sin archivos): colocar bomba, explosión, power-up al aparecer/al recogerlo, muerte y victoria. Botón 🔊/🔇 para silenciar.
 
 ## Reglas

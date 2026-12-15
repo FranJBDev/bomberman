@@ -19,7 +19,7 @@
     display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center;
     margin-bottom: 12px; font-size: 15px;
   }
-  .chip { background: #2a1f45; border: 1px solid #4a3673; border-radius: 999px; padding: 6px 14px; }
+  .chip { background: #2a1f45; border: 1px solid #4a3673; border-radius: 999px; padding: 6px 14px; white-space: nowrap; }
   #aiLevel { background: transparent; border: none; color: #ffd166; font: inherit; font-weight: 700; cursor: pointer; }
   #aiLevel option { background: #2a1f45; color: #f2ede4; }
   .chip b.blue { color: #5eb1ff; } .chip b.red { color: #ff6b5e; }
@@ -51,9 +51,11 @@
   <p class="sub">Tú (azul) vs la IA (rojo) · Gana quien se lleve 3 rondas</p>
 
   <div id="hud">
-    <span class="chip">🔵 Tú: <b class="blue" id="score1">0</b></span>
+    <span class="chip">🔵 <span id="label1">Tú</span>: <b class="blue" id="score1">0</b></span>
+    <span class="chip" id="stats1" title="Tus mejoras: bombas que puedes colocar a la vez · alcance del fuego · velocidad (casillas/s)">🔵 💣 <b id="bombs1">1</b> · 🔥 <b id="fire1">2</b> · ⚡ <b id="speed1">3.8</b></span>
     <span class="chip">Ronda <b id="roundNum">1</b></span>
-    <span class="chip">🔴 IA: <b class="red" id="score2">0</b></span>
+    <span class="chip">🔴 <span id="label2">IA</span>: <b class="red" id="score2">0</b></span>
+    <span class="chip" id="stats2" style="display:none" title="Jugador 2: bombas que puede colocar a la vez · alcance del fuego · velocidad (casillas/s)">🔴 💣 <b id="bombs2">1</b> · 🔥 <b id="fire2">2</b> · ⚡ <b id="speed2">3.8</b></span>
     <span class="chip">⏱ <b id="timer">180</b>s</span>
     <span class="chip">🤖 IA:
       <select id="aiLevel" title="Dificultad de la IA">
@@ -989,8 +991,29 @@ function setMsg(text, secs) {
 function updateHUD() {
   document.getElementById('score1').textContent = score[0];
   document.getElementById('score2').textContent = score[1];
+  document.getElementById('label1').textContent = mode2P ? 'J1' : 'Tú';
+  document.getElementById('label2').textContent = mode2P ? 'J2' : 'IA';
   document.getElementById('roundNum').textContent = round;
   document.getElementById('timer').textContent = Math.max(0, Math.ceil(timer));
+
+  // Mejoras del jugador: bombas disponibles, alcance del fuego y velocidad
+  // (p.speed está en px por frame a 60 fps; se muestra en casillas/segundo).
+  const p1 = players[0], p2 = players[1];
+  const speedCells = p => p.speed * 60 / TILE;
+  if (p1) {
+    document.getElementById('bombs1').textContent = p1.maxBombs;
+    document.getElementById('fire1').textContent = p1.fire;
+    document.getElementById('speed1').textContent = speedCells(p1).toFixed(1);
+  }
+  const stats2 = document.getElementById('stats2');
+  if (stats2) {
+    stats2.style.display = mode2P ? '' : 'none';
+    if (p2) {
+      document.getElementById('bombs2').textContent = p2.maxBombs;
+      document.getElementById('fire2').textContent = p2.fire;
+      document.getElementById('speed2').textContent = speedCells(p2).toFixed(1);
+    }
+  }
 }
 function newRound() {
   buildMap();
